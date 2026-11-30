@@ -31,12 +31,11 @@ stages:
   - stage: ${{ parameters.service }}
     displayName: ${{ replace(replace(parameters.service, 'HubControl', 'Hub control'), 'HubData', 'Hub data') }}
     ${{ if parameters.monitor }}:
-      dependsOn: [Prepare, Build, Lint, Unit]
+      dependsOn: [Prepare, Build, Lint]
       ${{ if parameters.sourceChecks }}:
         condition: >-
           and(not(canceled()), eq(dependencies.Prepare.result, 'Succeeded'),
               eq(dependencies.Build.result, 'Succeeded'), eq(dependencies.Lint.result, 'Succeeded'),
-              eq(dependencies.Unit.result, 'Succeeded'),
               contains(variables['TestServices'], '${{ parameters.service }}'))
       ${{ else }}:
         condition: >-
@@ -46,15 +45,11 @@ stages:
       variables:
         monitorBundle: $[ stageDependencies.Build.Build.outputs['bundle.artifact'] ]
     ${{ else }}:
-      dependsOn:
-        - Build
-        - Lint
-        - Unit
+      dependsOn: [Build, Lint]
       condition: >-
         and(not(canceled()), eq(dependencies.Build.result, 'Succeeded'),
-            or(and(eq(dependencies.Lint.result, 'Succeeded'), eq(dependencies.Unit.result, 'Succeeded')),
-               and(ne(variables['ReleaseCandidateBuildId'], '0'),
-                   eq(dependencies.Lint.result, 'Skipped'), eq(dependencies.Unit.result, 'Skipped'))))
+            or(eq(dependencies.Lint.result, 'Succeeded'),
+               and(ne(variables['ReleaseCandidateBuildId'], '0'), eq(dependencies.Lint.result, 'Skipped'))))
     jobs:
       - job: Tests
         displayName: ${{ replace(replace(parameters.service, 'HubControl', 'Hub control'), 'HubData', 'Hub data') }}

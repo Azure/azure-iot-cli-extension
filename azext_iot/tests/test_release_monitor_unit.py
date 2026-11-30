@@ -601,6 +601,11 @@ def test_health_stages_plan_or_execute_the_selected_cohorts():
     assert stages["Results"]["dependsOn"] == [
         "Prepare", "Build", "Lint", "Unit", "DPS", "HubControl", "HubData", "ADU", "ADR",
     ]
+    assert stages["Unit"]["dependsOn"] == ["Prepare", "Lint"]
+    assert stages["Results"]["${{ if parameters.source }}"]["condition"] == (
+        "and(always(), eq(dependencies.Unit.result, 'Succeeded'))"
+    )
+    assert stages["Results"]["${{ else }}"]["condition"] == "always()"
     cohorts = next(stage for stage in live if "stage" not in stage)
     assert next(iter(cohorts.values()))[0]["template"] == "integration-service.yml"
     assert "runIntegration" not in str(template)
