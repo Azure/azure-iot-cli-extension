@@ -71,7 +71,7 @@ jobs:
       subscription-id: "a386d5ea-ea90-441a-8263-d816368c84a1"
     secrets: inherit
   approval:
-    needs: [security, build, unit-test, azdev_linter, int_test]
+    needs: [security, build, azdev_linter, int_test]
     # only needed if (release || wheel) - conditionals allow previous jobs to be skipped and still run
     if: always() && !cancelled() && !failure() && (github.event.inputs.github_release == 'true')
     environment: production

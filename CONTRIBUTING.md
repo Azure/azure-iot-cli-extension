@@ -269,6 +269,7 @@ the exact candidate instead of rebuilding it. It is not a Run pipeline parameter
 and standalone users do not need to supply it.
 Each release queues one child covering every cohort. Release children skip Lint and
 Unit; the release Unit stage and PR CI cover them.
+The release Unit stage reports results but doesn't block Upload or Publish.
 
 Service matrices have no artificial parallel limit or cross-run lock. Scheduled
 cleanup is report-first and never uses names or age alone to authorize deletion.

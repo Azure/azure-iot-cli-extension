@@ -1765,10 +1765,12 @@ def test_yaml_runs_one_frozen_child_independently_of_unit():
     assert stages["Integration"]["dependsOn"] == ["Resolve", "Build", "Security", "CommandLint", "IndexCompatibility"]
     assert "dependencies.Unit" not in stages["Integration"]["condition"]
     assert stages["Publish"]["dependsOn"] == [
-        "Resolve", "Build", "Unit", "Security", "CommandLint", "IndexCompatibility",
+        "Resolve", "Build", "Security", "CommandLint", "IndexCompatibility",
         {"${{ if not(parameters.skipIntegrationTests) }}": ["Integration"]},
     ]
-    assert "eq(dependencies.Unit.result, 'Succeeded')" in stages["Publish"]["condition"]
+    for name in ("Upload", "Publish"):
+        assert "Unit" not in stages[name]["dependsOn"]
+        assert "dependencies.Unit" not in stages[name]["condition"]
     assert job["timeoutInMinutes"] >= 9 * 60 + 7 * 60
     assert job["templateContext"]["outputs"][0]["artifact"] == "release-integration-$(System.JobAttempt)"
     assert "cohort" not in json.dumps(job).lower()

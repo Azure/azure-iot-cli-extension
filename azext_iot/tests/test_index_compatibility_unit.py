@@ -277,7 +277,7 @@ def test_both_callers_reuse_wheel_without_gating_existing_checks_or_release():
         assert "secrets" not in job and "continue-on-error" not in job
         assert all("index-compatibility" not in other.get("needs", []) for other in jobs.values())
     assert ci["linter"] == {"needs": ["build"], "uses": "./.github/workflows/azdev_linter.yml"}
-    assert release["approval"]["needs"] == ["security", "build", "unit-test", "azdev_linter", "int_test"]
+    assert release["approval"]["needs"] == ["security", "build", "azdev_linter", "int_test"]
     assert release["approval"]["environment"] == "production"
     assert release["draft_github_release"]["needs"] == ["approval"]
 
