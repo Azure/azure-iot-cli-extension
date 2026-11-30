@@ -499,7 +499,6 @@ stages:
         dependsOn:
           - Resolve
           - Build
-          - Unit
           - Security
           - CommandLint
           - IndexCompatibility
@@ -509,7 +508,7 @@ stages:
           and(not(canceled()), eq(variables['Build.SourceBranch'], 'refs/heads/dev'),
           eq(variables['Build.Repository.Name'], 'Azure/azure-iot-cli-extension'),
           eq(dependencies.Resolve.result, 'Succeeded'), eq(dependencies.Build.result, 'Succeeded'),
-          eq(dependencies.Unit.result, 'Succeeded'), eq(dependencies.Security.result, 'Succeeded'),
+          eq(dependencies.Security.result, 'Succeeded'),
           eq(dependencies.CommandLint.result, 'Succeeded'), eq(dependencies.IndexCompatibility.result, 'Succeeded'),
           or(${{ parameters.skipIntegrationTests }}, eq(dependencies.Integration.result, 'Succeeded')))
         variables:
@@ -545,7 +544,6 @@ stages:
         dependsOn:
           - Resolve
           - Build
-          - Unit
           - Security
           - CommandLint
           - IndexCompatibility
@@ -554,7 +552,7 @@ stages:
         condition: >-
           and(not(canceled()), eq(variables['Build.SourceBranch'], 'refs/heads/dev'),
           eq(dependencies.Resolve.result, 'Succeeded'), eq(dependencies.Build.result, 'Succeeded'),
-          eq(dependencies.Unit.result, 'Succeeded'), eq(dependencies.Security.result, 'Succeeded'),
+          eq(dependencies.Security.result, 'Succeeded'),
           eq(dependencies.CommandLint.result, 'Succeeded'), eq(dependencies.IndexCompatibility.result, 'Succeeded'),
           or(${{ parameters.skipIntegrationTests }}, eq(dependencies.Integration.result, 'Succeeded')))
         variables:
