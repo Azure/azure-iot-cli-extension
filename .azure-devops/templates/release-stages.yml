@@ -578,6 +578,40 @@ stages:
                       mode: ${{ parameters.mode }}
                       sourceBranch: ${{ parameters.sourceBranch }}
                       uploadWheelToBlob: ${{ parameters.uploadWheelToBlob }}
+              # The GitHub App key stays in Key Vault; only the JWT digest is signed there.
+              - task: AzureCLI@2
+                displayName: Mint GitHub App token
+                inputs:
+                  azureSubscription: sc-cli-release-storage
+                  scriptType: bash
+                  scriptLocation: inlineScript
+                  visibleAzLogin: false
+                  inlineScript: |
+                    set -euo pipefail
+                    b64url() { openssl base64 -A | tr '+/' '-_' | tr -d '='; }
+                    api=https://api.github.com
+                    now=$(date +%s)
+                    header=$(printf '{"alg":"RS256","typ":"JWT"}' | b64url)
+                    payload=$(printf '{"iat":%d,"exp":%d,"iss":"%s"}' $((now-60)) $((now+540)) "$APP_CLIENT_ID" | b64url)
+                    digest=$(printf '%s.%s' "$header" "$payload" | openssl dgst -sha256 -binary | b64url)
+                    kid=$(az keyvault key show --vault-name "$KV_NAME" --name "$KV_KEY" --query key.kid -o tsv)
+                    sig=$(az rest --method post --url "$kid/sign?api-version=7.4" \
+                          --resource "https://vault.azure.net" \
+                          --body "{\"alg\":\"RS256\",\"value\":\"$digest\"}" \
+                          --query value -o tsv)
+                    jwt="$header.$payload.$sig"
+                    inst=$(curl -fsS --retry 3 -H "Authorization: Bearer $jwt" -H "Accept: application/vnd.github+json" \
+                           "$api/repos/Azure/azure-iot-cli-extension/installation" \
+                           | python3 -c 'import sys,json; print(json.load(sys.stdin)["id"])')
+                    tok=$(curl -fsS --retry 3 -X POST -H "Authorization: Bearer $jwt" -H "Accept: application/vnd.github+json" \
+                          "$api/app/installations/$inst/access_tokens" \
+                          -d '{"repositories":["azure-iot-cli-extension"],"permissions":{"contents":"write","workflows":"write"}}' \
+                          | python3 -c 'import sys,json; print(json.load(sys.stdin)["token"])')
+                    echo "##vso[task.setvariable variable=GitHubAppToken;issecret=true]$tok"
+                env:
+                  APP_CLIENT_ID: $(ReleaseAppClientId)
+                  KV_NAME: $(ReleaseAppKeyVault)
+                  KV_KEY: $(ReleaseAppKeyName)
               - script: >-
                   python "$(Pipeline.Workspace)/release-tooling/release_pipeline.py" publish
                   --directory "$(Pipeline.Workspace)/release-candidate"
@@ -588,7 +622,7 @@ stages:
                   SYSTEM_ACCESSTOKEN: $(System.AccessToken)
                   RELEASE_SOURCE_BRANCH: ${{ parameters.sourceBranch }}
                   RELEASE_SOURCE_COMMIT: $(sourceCommit)
-                  RELEASE_GITHUB_TOKEN: $(ReleaseGitHubToken)
+                  RELEASE_GITHUB_TOKEN: $(GitHubAppToken)
                   RELEASE_MODE: ${{ parameters.mode }}
               - bash: |
                   set -euo pipefail
@@ -600,6 +634,16 @@ stages:
                 displayName: Retain publication receipt in task logs
                 env:
                   RELEASE_RECEIPT: $(Agent.TempDirectory)/publication/release.json
+              # 204 means revoked; 401 means the token already expired or was never minted.
+              - bash: |
+                  code=$(curl -sS -o /dev/null -w '%{http_code}' -X DELETE \
+                    -H "Authorization: Bearer $GH_APP_TOKEN" -H "Accept: application/vnd.github+json" \
+                    https://api.github.com/installation/token || true)
+                  echo "GitHub App token revoke HTTP status: $code"
+                displayName: Revoke GitHub App token
+                condition: always()
+                env:
+                  GH_APP_TOKEN: $(GitHubAppToken)
               - ${{ if parameters.createIndexPr }}:
                   - script: >-
                       python "$(Pipeline.Workspace)/release-tooling/release_pipeline.py" index
