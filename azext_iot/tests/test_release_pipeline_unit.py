@@ -1672,12 +1672,8 @@ def test_yaml_publication_requires_explicit_mode_and_waiver_only_removes_integra
     assert "aziotcli_release_publish" not in nonpublishing
     assert "ReleaseGitHubToken" not in nonpublishing
     assert "INDEX_FORK_REPOSITORY" not in nonpublishing
-    assert stages["Publish"]["dependsOn"][-1] == {
-        "${{ if not(parameters.skipIntegrationTests) }}": ["Integration"],
-    }
-    assert "or(${{ parameters.skipIntegrationTests }}, eq(dependencies.Integration.result, 'Succeeded'))" in (
-        stages["Publish"]["condition"]
-    )
+    assert "Integration" not in stages["Publish"]["dependsOn"]
+    assert "dependencies.Integration" not in stages["Publish"]["condition"]
 
 
 def test_yaml_upload_uses_only_storage_wif_and_frozen_verified_artifacts():
@@ -1686,9 +1682,7 @@ def test_yaml_upload_uses_only_storage_wif_and_frozen_verified_artifacts():
     assert stage["dependsOn"] == stages["Publish"]["dependsOn"]
     assert "refs/heads/dev" in stage["condition"]
     assert release.REPOSITORY in stage["condition"]
-    assert "or(${{ parameters.skipIntegrationTests }}, eq(dependencies.Integration.result, 'Succeeded'))" in (
-        stage["condition"]
-    )
+    assert "dependencies.Integration" not in stage["condition"]
     assert "group" not in stage["variables"]
     job = stage["jobs"][0]
     context = job["templateContext"]
@@ -1761,14 +1755,13 @@ def test_yaml_runs_one_frozen_child_independently_of_unit():
     job, = stages["Integration"]["jobs"]
     assert "$(" not in job["displayName"]
     assert "strategy" not in job
-    assert stages["Unit"]["dependsOn"] == "Resolve"
+    assert stages["Unit"]["dependsOn"] == ["Resolve", "CommandLint"]
     assert stages["Integration"]["dependsOn"] == ["Resolve", "Build", "Security", "CommandLint", "IndexCompatibility"]
     assert "dependencies.Unit" not in stages["Integration"]["condition"]
-    assert stages["Publish"]["dependsOn"] == [
-        "Resolve", "Build", "Unit", "Security", "CommandLint", "IndexCompatibility",
-        {"${{ if not(parameters.skipIntegrationTests) }}": ["Integration"]},
-    ]
-    assert "eq(dependencies.Unit.result, 'Succeeded')" in stages["Publish"]["condition"]
+    assert stages["Publish"]["dependsOn"] == ["Resolve", "Build", "Security", "CommandLint", "IndexCompatibility"]
+    for name in ("Upload", "Publish"):
+        assert "dependencies.Unit" not in stages[name]["condition"]
+        assert "dependencies.Integration" not in stages[name]["condition"]
     assert job["timeoutInMinutes"] >= 9 * 60 + 7 * 60
     assert job["templateContext"]["outputs"][0]["artifact"] == "release-integration-$(System.JobAttempt)"
     assert "cohort" not in json.dumps(job).lower()

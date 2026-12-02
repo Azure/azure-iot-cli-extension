@@ -912,15 +912,21 @@ SOURCE_CHECKS = (
     "and(ne(variables['ReleaseCandidateBuildId'], '0'), "
     "eq(dependencies.Lint.result, 'Skipped'), eq(dependencies.Unit.result, 'Skipped')))"
 )
+# Service stages wait only for Lint, so they run in parallel with Unit.
+LINT_CHECK = (
+    "or(eq(dependencies.Lint.result, 'Succeeded'), "
+    "and(ne(variables['ReleaseCandidateBuildId'], '0'), eq(dependencies.Lint.result, 'Skipped')))"
+)
 
 
-def test_build_lint_and_unit_stages_are_independent_and_keep_artifacts():
+def test_unit_follows_lint_and_source_stages_keep_artifacts():
     entry = yaml.safe_load((ROOT / ".azure-devops/integration_tests.yml").read_text())
     integration = entry["stages"][1]["${{ if eq(parameters.mode, 'Integration tests') }}"]
     stages = {stage["stage"]: stage for stage in integration if "stage" in stage}
     assert list(stages) == ["Build", "Lint", "Unit", "Qualify"]
+    assert stages["Build"]["dependsOn"] == stages["Lint"]["dependsOn"] == "Plan"
+    assert stages["Unit"]["dependsOn"] == ["Plan", "Lint"]
     for name in ("Build", "Lint", "Unit"):
-        assert stages[name]["dependsOn"] == "Plan"
         assert [job["job"] for job in stages[name]["jobs"]] == ([name, "UnitGate"] if name == "Unit" else [name])
     build_steps = stages["Build"]["jobs"][0]["steps"]
     published = [step for step in build_steps if step.get("artifact") == "integration-wheel-$(System.JobAttempt)"]
@@ -1009,10 +1015,13 @@ def test_service_stages_require_all_prechecks_but_remain_independent_retry_targe
     template = yaml.safe_load((ROOT / ".azure-devops/templates/integration-service.yml").read_text())
     stage, = template["stages"]
     assert stage["stage"] == "${{ parameters.service }}"
-    assert stage["${{ else }}"]["dependsOn"] == ["Build", "Lint", "Unit"]
+    assert stage["${{ else }}"]["dependsOn"] == ["Build", "Lint"]
     assert " ".join(stage["${{ else }}"]["condition"].split()) == (
-        "and(not(canceled()), eq(dependencies.Build.result, 'Succeeded'), " + SOURCE_CHECKS + ")"
+        "and(not(canceled()), eq(dependencies.Build.result, 'Succeeded'), " + LINT_CHECK + ")"
     )
+    monitor = stage["${{ if parameters.monitor }}"]
+    assert monitor["dependsOn"] == ["Prepare", "Build", "Lint"]
+    assert "dependencies.Unit" not in json.dumps(monitor)
     assert stage["jobs"][0]["strategy"]["maxParallel"] == 0
     assert "$(" not in stage["jobs"][0]["displayName"]
     steps = stage["jobs"][0]["steps"]
