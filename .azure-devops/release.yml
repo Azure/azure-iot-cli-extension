@@ -16,7 +16,7 @@ parameters:
     type: string
     default: release/1.2.0-preview
   - name: regions
-    displayName: Integration gate region
+    displayName: Integration test region
     type: stringList
     default:
       - Australia East
