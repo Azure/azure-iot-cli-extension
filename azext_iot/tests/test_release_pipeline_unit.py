@@ -2151,7 +2151,7 @@ def test_yaml_publication_requires_explicit_mode_and_waiver_only_removes_integra
     assert [stage["stage"] for stage in next(iter(publication.values()))] == ["Publish"]
     nonpublishing = json.dumps(template["stages"][:-1])
     assert "aziotcli_release_publish" not in nonpublishing
-    assert "ReleaseGitHubToken" not in nonpublishing
+    assert "IndexPrGitHubPat" not in nonpublishing
     assert "INDEX_FORK_REPOSITORY" not in nonpublishing
     assert "Integration" not in stages["Publish"]["dependsOn"]
     assert "dependencies.Integration" not in stages["Publish"]["condition"]
@@ -2204,7 +2204,7 @@ def test_yaml_upload_uses_only_storage_wif_and_frozen_verified_artifacts():
     assert task.get("condition", "succeeded()") == "succeeded()"
     assert not task.get("continueOnError", False)
     assert "RELEASE_GITHUB_TOKEN" not in task["env"]
-    for forbidden in ("ReleaseGitHubToken", "RELEASE_GITHUB_TOKEN", "aziotcli_release_publish", "ManualValidation",
+    for forbidden in ("IndexPrGitHubPat", "RELEASE_GITHUB_TOKEN", "aziotcli_release_publish", "ManualValidation",
                       "environment", "pip install", "git clone", "--prepared"):
         assert forbidden not in json.dumps(stage) + json.dumps(upload_steps)
     build = stages["Build"]["jobs"][0]["steps"]
@@ -2237,13 +2237,14 @@ def test_publish_uses_a_scoped_github_app_token_and_revokes_it():
     assert '-d \'{"repositories":["' + name + '"],"permissions":{"contents":"write","workflows":"write"}}\'' in script
     assert '/sign?api-version=7.4"' in script and '"alg":"RS256"' in script
     assert "##vso[task.setvariable variable=GitHubAppToken;issecret=true]$tok" in script
-    assert "set -x" not in script and "ReleaseGitHubToken" not in json.dumps(mint)
+    assert "set -x" not in script and "IndexPrGitHubPat" not in json.dumps(mint)
     assert publish["env"]["RELEASE_GITHUB_TOKEN"] == "$(GitHubAppToken)"
     assert revoke["condition"] == "always()"
     assert revoke["env"] == {"GH_APP_TOKEN": "$(GitHubAppToken)"}
     assert "-X DELETE" in revoke["bash"] and "https://api.github.com/installation/token" in revoke["bash"]
     index = next(step for step in steps if "${{ if parameters.createIndexPr }}" in step)
-    assert index["${{ if parameters.createIndexPr }}"][0]["env"]["RELEASE_GITHUB_TOKEN"] == "$(ReleaseGitHubToken)"
+    assert index["${{ if parameters.createIndexPr }}"][0]["env"]["RELEASE_GITHUB_TOKEN"] == "$(IndexPrGitHubPat)"
+    assert "ReleaseGitHubToken" not in json.dumps(steps)
 
 
 @pytest.mark.parametrize("name", ["Integration", "Upload", "Publish"])
@@ -2274,7 +2275,7 @@ def test_yaml_exact_candidate_and_narrow_credential_mapping():
     assert download["inputs"]["definition"] == "147"
     for name, stage in stages.items():
         if name != "Publish":
-            assert "ReleaseGitHubToken" not in json.dumps(stage)
+            assert "IndexPrGitHubPat" not in json.dumps(stage)
     assert "refs/heads/dev" in stages["Publish"]["condition"]
     assert stages["Publish"]["variables"][0] == {"group": "aziotcli_release_publish"}
 
