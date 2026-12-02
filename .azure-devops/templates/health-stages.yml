@@ -153,7 +153,7 @@ stages:
                 displayName: Lint selected source
                 workingDirectory: $(Agent.TempDirectory)/iot-monitor-source
       - stage: Unit
-        dependsOn: Prepare
+        dependsOn: [Prepare, Lint]
         condition: and(succeeded(), ${{ parameters.source }})
         variables:
           sourceBundle: $[ stageDependencies.Prepare.Acquire.outputs['bundle.artifact'] ]
@@ -235,7 +235,10 @@ stages:
               azureServiceConnection: $(TestAzureServiceConnection)
       - stage: Results
         displayName: Verify monitored CLI results
-        condition: always()
+        ${{ if parameters.source }}:
+          condition: and(always(), eq(dependencies.Unit.result, 'Succeeded'))
+        ${{ else }}:
+          condition: always()
         dependsOn:
           - Prepare
           - Build
