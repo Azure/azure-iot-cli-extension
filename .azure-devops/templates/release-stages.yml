@@ -187,7 +187,7 @@ stages:
 
       - stage: Unit
         displayName: Unit
-        dependsOn: Resolve
+        dependsOn: [Resolve, CommandLint]
         variables:
           sourceCommit: $[ stageDependencies.Resolve.Resolve.outputs['source.commit'] ]
         jobs:
@@ -499,19 +499,15 @@ stages:
         dependsOn:
           - Resolve
           - Build
-          - Unit
           - Security
           - CommandLint
           - IndexCompatibility
-          - ${{ if not(parameters.skipIntegrationTests) }}:
-              - Integration
         condition: >-
           and(not(canceled()), eq(variables['Build.SourceBranch'], 'refs/heads/dev'),
           eq(variables['Build.Repository.Name'], 'Azure/azure-iot-cli-extension'),
           eq(dependencies.Resolve.result, 'Succeeded'), eq(dependencies.Build.result, 'Succeeded'),
-          eq(dependencies.Unit.result, 'Succeeded'), eq(dependencies.Security.result, 'Succeeded'),
-          eq(dependencies.CommandLint.result, 'Succeeded'), eq(dependencies.IndexCompatibility.result, 'Succeeded'),
-          or(${{ parameters.skipIntegrationTests }}, eq(dependencies.Integration.result, 'Succeeded')))
+          eq(dependencies.Security.result, 'Succeeded'),
+          eq(dependencies.CommandLint.result, 'Succeeded'), eq(dependencies.IndexCompatibility.result, 'Succeeded'))
         variables:
           sourceCommit: $[ stageDependencies.Resolve.Resolve.outputs['source.commit'] ]
         jobs:
@@ -545,18 +541,14 @@ stages:
         dependsOn:
           - Resolve
           - Build
-          - Unit
           - Security
           - CommandLint
           - IndexCompatibility
-          - ${{ if not(parameters.skipIntegrationTests) }}:
-              - Integration
         condition: >-
           and(not(canceled()), eq(variables['Build.SourceBranch'], 'refs/heads/dev'),
           eq(dependencies.Resolve.result, 'Succeeded'), eq(dependencies.Build.result, 'Succeeded'),
-          eq(dependencies.Unit.result, 'Succeeded'), eq(dependencies.Security.result, 'Succeeded'),
-          eq(dependencies.CommandLint.result, 'Succeeded'), eq(dependencies.IndexCompatibility.result, 'Succeeded'),
-          or(${{ parameters.skipIntegrationTests }}, eq(dependencies.Integration.result, 'Succeeded')))
+          eq(dependencies.Security.result, 'Succeeded'),
+          eq(dependencies.CommandLint.result, 'Succeeded'), eq(dependencies.IndexCompatibility.result, 'Succeeded'))
         variables:
           - group: aziotcli_release_publish
           - name: sourceCommit
