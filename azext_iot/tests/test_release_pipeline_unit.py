@@ -2151,7 +2151,7 @@ def test_yaml_publication_requires_explicit_mode_and_waiver_only_removes_integra
     assert [stage["stage"] for stage in next(iter(publication.values()))] == ["Publish"]
     nonpublishing = json.dumps(template["stages"][:-1])
     assert "aziotcli_release_publish" not in nonpublishing
-    assert "ReleaseGitHubToken" not in nonpublishing
+    assert "IndexPrGitHubPat" not in nonpublishing
     assert "INDEX_FORK_REPOSITORY" not in nonpublishing
     assert "Integration" not in stages["Publish"]["dependsOn"]
     assert "dependencies.Integration" not in stages["Publish"]["condition"]
@@ -2179,8 +2179,9 @@ def test_yaml_upload_uses_only_storage_wif_and_frozen_verified_artifacts():
     publish_steps = stages["Publish"]["jobs"][0]["steps"]
     upload_index = next(i for i, step in enumerate(publish_steps) if "${{ if parameters.uploadWheelToBlob }}" in step)
     assert publish_steps[upload_index]["${{ if parameters.uploadWheelToBlob }}"] == [job["steps"][-1]]
-    assert publish_steps[upload_index + 1]["displayName"] == "Stage draft or publish release"
-    assert publish_steps[upload_index + 1].get("condition", "succeeded()") == "succeeded()"
+    assert publish_steps[upload_index + 1]["displayName"] == "Mint GitHub App token"
+    assert publish_steps[upload_index + 2]["displayName"] == "Stage draft or publish release"
+    assert publish_steps[upload_index + 2].get("condition", "succeeded()") == "succeeded()"
     for name in ("Upload", "Publish"):
         assert "outputs" not in stages[name]["jobs"][0]["templateContext"]
     for steps, filename in ((upload_steps, "blob-upload.json"), (publish_steps, "release.json")):
@@ -2203,7 +2204,7 @@ def test_yaml_upload_uses_only_storage_wif_and_frozen_verified_artifacts():
     assert task.get("condition", "succeeded()") == "succeeded()"
     assert not task.get("continueOnError", False)
     assert "RELEASE_GITHUB_TOKEN" not in task["env"]
-    for forbidden in ("ReleaseGitHubToken", "RELEASE_GITHUB_TOKEN", "aziotcli_release_publish", "ManualValidation",
+    for forbidden in ("IndexPrGitHubPat", "RELEASE_GITHUB_TOKEN", "aziotcli_release_publish", "ManualValidation",
                       "environment", "pip install", "git clone", "--prepared"):
         assert forbidden not in json.dumps(stage) + json.dumps(upload_steps)
     build = stages["Build"]["jobs"][0]["steps"]
@@ -2211,6 +2212,42 @@ def test_yaml_upload_uses_only_storage_wif_and_frozen_verified_artifacts():
     preparation = next(step[condition] for step in build if condition in step)
     assert len(preparation) == 1 and "prepare-upload" in preparation[0]["script"]
     assert "prepare-publication" not in json.dumps(preparation)
+
+
+def test_publish_uses_a_scoped_github_app_token_and_revokes_it():
+    steps = all_stages()[1]["Publish"]["jobs"][0]["steps"]
+    names = [step.get("displayName") for step in steps]
+    assert names.count("Stage draft or publish release") == 1
+    mint = steps[names.index("Mint GitHub App token")]
+    publish = steps[names.index("Stage draft or publish release")]
+    revoke = steps[names.index("Revoke GitHub App token")]
+    assert names.index("Mint GitHub App token") + 1 == names.index("Stage draft or publish release")
+    assert names.index("Retain publication receipt in task logs") < names.index("Revoke GitHub App token")
+    assert mint["task"] == "AzureCLI@2"
+    assert mint["inputs"]["azureSubscription"] == "sc-cli-release-storage"
+    assert mint["inputs"]["visibleAzLogin"] is False
+    assert mint.get("condition", "succeeded()") == "succeeded()"
+    assert mint["env"] == {
+        "APP_CLIENT_ID": "$(ReleaseAppClientId)", "KV_NAME": "$(ReleaseAppKeyVault)",
+        "KV_KEY": "$(ReleaseAppKeyName)",
+    }
+    script = mint["inputs"]["inlineScript"]
+    owner, name = release.REPOSITORY.split("/")
+    assert f"$api/repos/{owner}/{name}/installation" in script
+    assert '-d \'{"repositories":["' + name + '"],"permissions":{"contents":"write","workflows":"write"}}\'' in script
+    assert '/sign?api-version=7.4"' in script and '"alg":"RS256"' in script
+    assert "##vso[task.setvariable variable=GitHubAppToken;issecret=true]$tok" in script
+    assert "set -x" not in script and "IndexPrGitHubPat" not in json.dumps(mint)
+    assert publish["env"]["RELEASE_GITHUB_TOKEN"] == "$(GitHubAppToken)"
+    assert revoke["condition"] == "always()"
+    assert revoke["env"] == {"GH_APP_TOKEN": "$(GitHubAppToken)"}
+    assert "-X DELETE" in revoke["bash"] and "https://api.github.com/installation/token" in revoke["bash"]
+    assert "|| true" not in revoke["bash"] and "for attempt in 1 2 3" in revoke["bash"]
+    assert "204|401) exit 0" in revoke["bash"]
+    assert "##vso[task.complete result=SucceededWithIssues;]" in revoke["bash"]
+    index = next(step for step in steps if "${{ if parameters.createIndexPr }}" in step)
+    assert index["${{ if parameters.createIndexPr }}"][0]["env"]["RELEASE_GITHUB_TOKEN"] == "$(IndexPrGitHubPat)"
+    assert "ReleaseGitHubToken" not in json.dumps(steps)
 
 
 @pytest.mark.parametrize("name", ["Integration", "Upload", "Publish"])
@@ -2241,7 +2278,7 @@ def test_yaml_exact_candidate_and_narrow_credential_mapping():
     assert download["inputs"]["definition"] == "147"
     for name, stage in stages.items():
         if name != "Publish":
-            assert "ReleaseGitHubToken" not in json.dumps(stage)
+            assert "IndexPrGitHubPat" not in json.dumps(stage)
     assert "refs/heads/dev" in stages["Publish"]["condition"]
     assert stages["Publish"]["variables"][0] == {"group": "aziotcli_release_publish"}
 
