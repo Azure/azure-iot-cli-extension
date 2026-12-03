@@ -635,11 +635,18 @@ stages:
                 env:
                   RELEASE_RECEIPT: $(Agent.TempDirectory)/publication/release.json
               # 204 means revoked; 401 means the token already expired or was never minted.
+              # A failed revoke warns instead of failing a release that is already published.
               - bash: |
-                  code=$(curl -sS -o /dev/null -w '%{http_code}' -X DELETE \
-                    -H "Authorization: Bearer $GH_APP_TOKEN" -H "Accept: application/vnd.github+json" \
-                    https://api.github.com/installation/token || true)
-                  echo "GitHub App token revoke HTTP status: $code"
+                  for attempt in 1 2 3; do
+                    code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 30 -X DELETE \
+                      -H "Authorization: Bearer $GH_APP_TOKEN" -H "Accept: application/vnd.github+json" \
+                      https://api.github.com/installation/token) || code=000
+                    echo "GitHub App token revoke attempt $attempt: HTTP $code"
+                    case "$code" in 204|401) exit 0 ;; esac
+                    sleep $((attempt * 5))
+                  done
+                  echo "##vso[task.logissue type=warning]GitHub App token was not revoked; it expires within one hour."
+                  echo "##vso[task.complete result=SucceededWithIssues;]"
                 displayName: Revoke GitHub App token
                 condition: always()
                 env:

@@ -2242,6 +2242,9 @@ def test_publish_uses_a_scoped_github_app_token_and_revokes_it():
     assert revoke["condition"] == "always()"
     assert revoke["env"] == {"GH_APP_TOKEN": "$(GitHubAppToken)"}
     assert "-X DELETE" in revoke["bash"] and "https://api.github.com/installation/token" in revoke["bash"]
+    assert "|| true" not in revoke["bash"] and "for attempt in 1 2 3" in revoke["bash"]
+    assert "204|401) exit 0" in revoke["bash"]
+    assert "##vso[task.complete result=SucceededWithIssues;]" in revoke["bash"]
     index = next(step for step in steps if "${{ if parameters.createIndexPr }}" in step)
     assert index["${{ if parameters.createIndexPr }}"][0]["env"]["RELEASE_GITHUB_TOKEN"] == "$(IndexPrGitHubPat)"
     assert "ReleaseGitHubToken" not in json.dumps(steps)
