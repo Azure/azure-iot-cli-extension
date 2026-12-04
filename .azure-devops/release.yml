@@ -33,10 +33,6 @@ parameters:
     displayName: Skip integration tests
     type: boolean
     default: false
-  - name: createIndexPr
-    displayName: Create index PR
-    type: boolean
-    default: false
 
 variables:
   RELEASE_REGION: ${{ lower(replace(join(',', parameters.regions), ' ', '')) }}
@@ -66,5 +62,4 @@ extends:
         parameters:
           mode: ${{ parameters.mode }}
           sourceBranch: ${{ parameters.sourceBranch }}
-          createIndexPr: ${{ parameters.createIndexPr }}
           skipIntegrationTests: ${{ parameters.skipIntegrationTests }}

@@ -4,7 +4,6 @@
 # Licensed under the MIT License. See License.txt in the project root for license information.
 # --------------------------------------------------------------------------------------------
 
-import base64
 from copy import deepcopy
 from datetime import datetime, timezone
 import importlib.util
@@ -42,10 +41,10 @@ def candidate(tmp_path, monkeypatch):
         "SYSTEM_JOBID": JOB,
         "RELEASE_SOURCE_BRANCH": "release/1.2.0-preview", "RELEASE_SOURCE_COMMIT": SOURCE_SHA,
         "PIP_INDEX_URL": release.FEED.replace("https://", "https://build:offline-placeholder@"),
-        "RELEASE_MODE": "Release", "RELEASE_CREATE_INDEX_PR": "false",
+        "RELEASE_MODE": "Release",
         "RELEASE_SKIP_INTEGRATION_TESTS": "false",
         "RELEASE_REGION": "australiaeast",
-        "RELEASE_GITHUB_TOKEN": "offline-test-placeholder", "INDEX_FORK_REPOSITORY": "test-bot/azure-cli-extensions",
+        "RELEASE_GITHUB_TOKEN": "offline-test-placeholder",
     }.items():
         monkeypatch.setenv(name, value)
     monkeypatch.setattr(release, "ado", Mock(side_effect=AssertionError("Unexpected ADO request")))
@@ -131,31 +130,29 @@ def test_validate_options_default_without_publication_credentials(candidate, mon
     monkeypatch.setattr(sys, "argv", ["release_pipeline.py", "options"])
     release.main()
     assert json.loads(capsys.readouterr().out) == {
-        "mode": "Validate", "createIndexPr": False, "skipIntegrationTests": False,
+        "mode": "Validate", "skipIntegrationTests": False,
     }
     release.ado.assert_not_called()
     release.github.assert_not_called()
-    monkeypatch.setattr(sys, "argv", ["release_pipeline.py", "plan"])
-    with pytest.raises(SystemExit) as caught:
-        release.main()
-    assert caught.value.code == 2
+    for removed in ("plan", "index"):
+        monkeypatch.setattr(sys, "argv", ["release_pipeline.py", removed])
+        with pytest.raises(SystemExit) as caught:
+            release.main()
+        assert caught.value.code == 2
 
 
 @pytest.mark.parametrize("mode", ["Validate", "Upload wheel only"])
-def test_nonrelease_modes_reject_publication_and_index_opt_in(candidate, tmp_path, monkeypatch, mode):
+def test_nonrelease_modes_reject_publication(candidate, tmp_path, monkeypatch, mode):
     monkeypatch.setenv("RELEASE_MODE", mode)
     with pytest.raises(ValueError, match="explicit Release"):
         release.publish(candidate[0], tmp_path / "release.json", tmp_path / "publication.json")
-    monkeypatch.setenv("RELEASE_CREATE_INDEX_PR", "True")
-    with pytest.raises(ValueError, match="createIndexPr requires Release"):
-        release.release_options()
     release.github.assert_not_called()
 
 
 def test_release_modes_are_exact_and_plan_is_removed(candidate, monkeypatch):
     for mode in ("Validate", "Upload wheel only", "Draft", "Release"):
         monkeypatch.setenv("RELEASE_MODE", mode)
-        assert release.release_options() == (mode, False)
+        assert release.release_options() == mode
     for mode in ("Plan", "upload wheel only", "Upload", "", "$(mode)"):
         monkeypatch.setenv("RELEASE_MODE", mode)
         with pytest.raises(ValueError, match="Invalid release mode"):
@@ -795,22 +792,6 @@ def test_blob_summary_escapes_attachment_path_and_preserves_encoded_wheel_link(s
     assert f"[Verified wheel]({url})" in receipt.with_suffix(".md").read_text()
 
 
-def test_index_default_off_rejects_direct_invocation(candidate, tmp_path, monkeypatch):
-    monkeypatch.delenv("RELEASE_CREATE_INDEX_PR")
-    assert release.release_options() == ("Release", False)
-    with pytest.raises(ValueError, match="explicit createIndexPr"):
-        release.index_pull_request(candidate[0], tmp_path / "receipt", tmp_path / "work", tmp_path / "prepared")
-    release.github.assert_not_called()
-
-
-def test_draft_rejects_index_opt_in(candidate, monkeypatch):
-    monkeypatch.setenv("RELEASE_MODE", "Draft")
-    monkeypatch.setenv("RELEASE_CREATE_INDEX_PR", "true")
-    with pytest.raises(ValueError, match="createIndexPr requires Release"):
-        release.release_options()
-    release.github.assert_not_called()
-
-
 @pytest.mark.parametrize("value", ["", "yes", "1", "$(skipIntegrationTests)"])
 def test_invalid_waiver_is_not_silently_disabled(candidate, monkeypatch, value):
     monkeypatch.setenv("RELEASE_SKIP_INTEGRATION_TESTS", value)
@@ -903,9 +884,6 @@ def test_feature_candidate_cannot_be_resolved_or_published_in_release_mode(candi
     assert not (tmp_path / "checkout").exists()
     with pytest.raises(ValueError, match="protected source branch"):
         release.publish(candidate[0], tmp_path / "release.json", tmp_path / "publication.json")
-    monkeypatch.setenv("RELEASE_CREATE_INDEX_PR", "true")
-    with pytest.raises(ValueError, match="protected source branch"):
-        release.index_pull_request(candidate[0], tmp_path / "receipt", tmp_path / "work", tmp_path / "publication.json")
     release.github.assert_not_called()
 
 
@@ -1818,152 +1796,6 @@ def test_required_index_check_overrides_advisory_summary(candidate, tmp_path, mo
         release.index_check(tmp_path / "source", directory, work)
 
 
-@pytest.fixture
-def index_context(candidate, tmp_path, monkeypatch):
-    monkeypatch.setenv("RELEASE_CREATE_INDEX_PR", "True")
-    directory, value = candidate
-    published = public_release(value)
-    monkeypatch.setattr(release, "find_release", Mock(return_value=published))
-    monkeypatch.setattr(release, "tag_commit", Mock(return_value=SOURCE_SHA))
-    receipt = tmp_path / "release.json"
-    url = f"https://github.com/{release.REPOSITORY}/releases/download/v1.1.0b1/{value['wheel']['file']}"
-    release.write(receipt, {"release": 10, "tag": "v1.1.0b1", "wheelUrl": url, "candidate": value})
-    work = tmp_path / "submission"
-    index = work / "index.json"
-    before = {"extensions": {"azure-iot": [{
-        "metadata": {"version": "0.31.0"}, "downloadUrl": "https://example.invalid/old.whl",
-        "filename": "old.whl", "sha256Digest": "c" * 64,
-    }], "other": [{"metadata": {"version": "1.0"}}]}}
-    release.write(index, before)
-    entry = {"metadata": {"version": "1.1.0b1"}, "downloadUrl": url,
-             "filename": value["wheel"]["file"], "sha256Digest": value["wheel"]["sha256"]}
-
-    def contents(repository, _ref):
-        return json.dumps(before).encode() if repository == release.INDEX_REPOSITORY else index.read_bytes()
-
-    monkeypatch.setattr(release, "github_contents", Mock(side_effect=contents))
-    monkeypatch.setattr(release.subprocess, "run", Mock(side_effect=AssertionError("No production tool execution")))
-    monkeypatch.setattr(release, "command", Mock(side_effect=AssertionError("No production checkout")))
-    return directory, receipt, work, index, entry
-
-
-def test_index_submission_preserves_versions_and_never_merges(index_context, monkeypatch):
-    directory, receipt, work, index, _ = index_context
-    writes = []
-
-    def github(resource, method="GET", **kwargs):
-        if method != "GET":
-            writes.append((resource, method, kwargs["data"]))
-            return {"html_url": "https://github.com/Azure/azure-cli-extensions/pull/123"}
-        if resource == "repos/test-bot/azure-cli-extensions":
-            return {"fork": True, "parent": {"full_name": release.INDEX_REPOSITORY}}
-        if resource == "repos/Azure/azure-cli-extensions/git/ref/heads/main":
-            return {"object": {"sha": "c" * 40}}
-        if "/git/ref/heads/" in resource:
-            return None
-        if "/contents/" in resource:
-            return {"sha": "old-index-sha"}
-        if "/pulls?" in resource:
-            return []
-        raise AssertionError(resource)
-
-    monkeypatch.setattr(release, "github", github)
-    result = release.index_pull_request(directory, receipt, work, directory.parent / "publication.json")
-    assert result["status"] == "review-required"
-    assert len(release.read(index)["extensions"]["azure-iot"]) == 2
-    assert index.read_text(encoding="utf-8") == json.dumps(release.read(index), indent=4, sort_keys=True)
-    assert [method for _, method, _ in writes] == ["POST", "PUT", "POST"]
-    assert all("/merge" not in resource for resource, _, _ in writes)
-    assert writes[1][0].startswith("repos/test-bot/")
-    assert writes[2][0] == "repos/Azure/azure-cli-extensions/pulls"
-    assert writes[2][2]["base"] == "main"
-
-
-@pytest.mark.parametrize("unrelated", [None, "file", "commit"])
-def test_index_identical_branch_requires_validation_before_reuse(index_context, monkeypatch, unrelated):
-    directory, receipt, work, index, _ = index_context
-
-    def github(resource, **kwargs):
-        assert "method" not in kwargs
-        if resource == "repos/test-bot/azure-cli-extensions":
-            return {"fork": True, "parent": {"full_name": release.INDEX_REPOSITORY}}
-        if resource == "repos/Azure/azure-cli-extensions/git/ref/heads/main":
-            return {"object": {"sha": "c" * 40}}
-        if "/git/ref/heads/" in resource:
-            return {"object": {"sha": "d" * 40}}
-        if "/contents/" in resource:
-            return {"encoding": "base64", "content": base64.b64encode(index.read_bytes()).decode()}
-        if "/pulls?" in resource:
-            return [{"html_url": "https://github.com/Azure/azure-cli-extensions/pull/123"}]
-        if "/compare/" in resource:
-            return {
-                "ahead_by": 2 if unrelated == "commit" else 1,
-                "files": [{"filename": "other.py" if unrelated == "file" else "src/index.json"}],
-                "commits": [{"parents": [{"sha": "c" * 40}]}],
-                "merge_base_commit": {"sha": "c" * 40},
-            }
-        raise AssertionError(resource)
-
-    monkeypatch.setattr(release, "github", github)
-    if unrelated:
-        with pytest.raises(ValueError, match="unrelated commits or files"):
-            release.index_pull_request(directory, receipt, work, directory.parent / "publication.json")
-    else:
-        assert release.index_pull_request(
-            directory, receipt, work, directory.parent / "publication.json")["status"] == "review-required"
-
-
-def test_index_existing_version_cannot_point_elsewhere(index_context, monkeypatch):
-    directory, receipt, work, index, entry = index_context
-    before = release.read(index)
-    before["extensions"]["azure-iot"].append({**entry, "sha256Digest": "wrong"})
-    release.write(index, before)
-    monkeypatch.setattr(release, "github_contents", Mock(return_value=index.read_bytes()))
-    monkeypatch.setattr(release, "github", Mock(side_effect=[
-        {"fork": True, "parent": {"full_name": release.INDEX_REPOSITORY}}, {"object": {"sha": "c" * 40}},
-    ]))
-    with pytest.raises(ValueError, match="conflicting metadata"):
-        release.index_pull_request(directory, receipt, work, directory.parent / "publication.json")
-
-
-def test_large_index_content_uses_blob_api(monkeypatch):
-    data = b'{"extensions": {}}'
-    mocked = Mock(side_effect=[
-        {"encoding": "none", "sha": "blob-sha", "content": ""},
-        {"encoding": "base64", "content": base64.b64encode(data).decode()},
-    ])
-    monkeypatch.setattr(release, "github", mocked)
-    assert release.github_contents("test/repo", "main") == data
-    assert mocked.call_args_list[-1].args == ("repos/test/repo/git/blobs/blob-sha",)
-
-
-def test_existing_index_branch_can_be_reused_after_unrelated_main_updates(monkeypatch):
-    before = {"extensions": {"azure-iot": [], "other": []}}
-    entry = {"metadata": {"version": "1.1.0b1"}, "sha256Digest": "a" * 64}
-    after = deepcopy(before)
-    after["extensions"]["azure-iot"] = [entry]
-    monkeypatch.setattr(release, "github", Mock(return_value={
-        "ahead_by": 1, "behind_by": 3, "files": [{"filename": "src/index.json"}],
-        "commits": [{"parents": [{"sha": "base-sha"}]}], "merge_base_commit": {"sha": "base-sha"},
-    }))
-    monkeypatch.setattr(release, "github_contents", Mock(return_value=json.dumps(before).encode()))
-    release.verify_existing_index_branch("test-bot/azure-cli-extensions", "release/azure-iot-1.1.0b1",
-                                         json.dumps(after).encode(), entry)
-    after["extensions"]["other"].append({"unrelated": True})
-    with pytest.raises(ValueError, match="more than"):
-        release.verify_existing_index_branch("test-bot/azure-cli-extensions", "release/azure-iot-1.1.0b1",
-                                             json.dumps(after).encode(), entry)
-
-
-def test_existing_index_branch_unrelated_files_are_rejected(monkeypatch):
-    monkeypatch.setattr(release, "github", Mock(return_value={
-        "ahead_by": 1, "files": [{"filename": "other.py"}],
-        "commits": [{"parents": [{"sha": "base-sha"}]}], "merge_base_commit": {"sha": "base-sha"},
-    }))
-    with pytest.raises(ValueError, match="unrelated commits or files"):
-        release.verify_existing_index_branch("test-bot/azure-cli-extensions", "release/test", b"{}", {})
-
-
 def test_api_does_not_retry_writes_or_follow_redirects(monkeypatch):
     opener = Mock()
     opener.open.side_effect = HTTPError("https://api.github.com/test", 503, "unavailable", {}, None)
@@ -1989,7 +1821,7 @@ def test_yaml_is_manual_validate_by_default_and_never_continues_on_error():
     assert pipeline["pr"] == "none"
     assert pipeline["parameters"][0]["default"] == "Validate"
     assert {parameter["name"] for parameter in pipeline["parameters"]} == {
-        "mode", "sourceBranch", "createIndexPr", "regions", "skipIntegrationTests",
+        "mode", "sourceBranch", "regions", "skipIntegrationTests",
     }
     assert "RELEASE_SOURCE_COMMIT" not in json.dumps(stages["Resolve"])
     assert set(stages) == {
@@ -2049,7 +1881,7 @@ def test_yaml_publication_requires_explicit_mode_and_waiver_only_removes_integra
     parameters = {parameter["name"]: parameter for parameter in pipeline["parameters"]}
     order = [parameter["name"] for parameter in pipeline["parameters"]]
     region_index = order.index("regions")
-    assert order[region_index + 1:region_index + 3] == ["skipIntegrationTests", "createIndexPr"]
+    assert order[region_index + 1:] == ["skipIntegrationTests"]
     assert parameters["skipIntegrationTests"]["default"] is False
     assert parameters["mode"]["values"] == ["Validate", "Upload wheel only", "Draft", "Release"]
     assert pipeline["variables"]["RELEASE_SKIP_INTEGRATION_TESTS"] == "${{ parameters.skipIntegrationTests }}"
@@ -2066,7 +1898,6 @@ def test_yaml_publication_requires_explicit_mode_and_waiver_only_removes_integra
     nonpublishing = json.dumps(template["stages"][:-1])
     assert "aziotcli_release_publish" not in nonpublishing
     assert "ReleaseGitHubToken" not in nonpublishing
-    assert "INDEX_FORK_REPOSITORY" not in nonpublishing
     assert "Integration" not in stages["Publish"]["dependsOn"]
     assert "dependencies.Integration" not in stages["Publish"]["condition"]
 
@@ -2091,10 +1922,6 @@ def test_yaml_upload_uses_only_storage_wif_and_frozen_verified_artifacts():
         assert 'if [ ! -s "$RELEASE_RECEIPT" ]' in receipt["bash"]
         assert "task.logissue type=error" in receipt["bash"] and "exit 1" in receipt["bash"]
         assert receipt.get("condition", "succeeded()") == "succeeded()"
-    publish_steps = stages["Publish"]["jobs"][0]["steps"]
-    assert next(i for i, step in enumerate(publish_steps) if "task.uploadfile" in step.get("bash", "")) < next(
-        i for i, step in enumerate(publish_steps) if "${{ if parameters.createIndexPr }}" in step
-    )
     assert [step["checkout"] for step in job["steps"] if "checkout" in step] == ["none"]
     task = next(step for step in job["steps"] if step.get("task") == "AzureCLI@2")
     assert task["inputs"]["azureSubscription"] == "sc-cli-release-storage"
@@ -2187,12 +2014,8 @@ def test_production_publication_consumes_scanned_artifacts_without_source_checko
     assert [step["checkout"] for step in job["steps"] if "checkout" in step] == ["none"]
     scripts = [step["script"] for step in job["steps"] if "script" in step]
     assert 'release-tooling/release_pipeline.py" publish' in scripts[-1]
-    conditional = job["steps"][-1]
-    assert list(conditional) == ["${{ if parameters.createIndexPr }}"]
-    index = conditional["${{ if parameters.createIndexPr }}"][0]
-    assert 'release-tooling/release_pipeline.py" index' in index["script"]
-    assert index["env"]["RELEASE_CREATE_INDEX_PR"] == "${{ parameters.createIndexPr }}"
-    assert not any("INDEX_FORK_REPOSITORY" in step.get("env", {}) for step in job["steps"])
+    assert "task.uploadfile" in job["steps"][-1].get("bash", "")
+    assert not any('release_pipeline.py" index' in script for script in scripts)
     assert all("--prepared" in script for script in scripts)
     assert "pip install" not in json.dumps(job)
     assert "git clone" not in json.dumps(job)
@@ -2251,3 +2074,13 @@ def test_command_linter_does_not_mix_unit_tooling_dependency_pins():
     assert "dev_requirements" not in script
     assert "--no-deps" not in script
     assert "azdev linter --include-whl-extensions azure-iot --min-severity medium" in script
+
+
+def test_index_pr_automation_is_removed():
+    yaml_text = "".join(
+        (ROOT / path).read_text(encoding="utf-8")
+        for path in (".azure-devops/release.yml", ".azure-devops/templates/release-stages.yml")
+    )
+    for removed in ("createIndexPr", "RELEASE_CREATE_INDEX_PR", "IndexPrGitHubPat", "INDEX_FORK_REPOSITORY"):
+        assert removed not in yaml_text
+    assert not hasattr(release, "index_pull_request")
