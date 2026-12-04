@@ -10,9 +10,6 @@ parameters:
     displayName: Source branch
     type: string
     default: release/1.2.0-preview
-  - name: createIndexPr
-    type: boolean
-    default: false
   - name: skipIntegrationTests
     type: boolean
     default: false
@@ -40,7 +37,6 @@ stages:
             displayName: Check options
             env:
               RELEASE_MODE: ${{ parameters.mode }}
-              RELEASE_CREATE_INDEX_PR: ${{ parameters.createIndexPr }}
           - script: python scripts/release_pipeline.py resolve --source "$(Agent.TempDirectory)/release-source"
             name: source
             displayName: Resolve source
@@ -651,20 +647,3 @@ stages:
                 condition: always()
                 env:
                   GH_APP_TOKEN: $(GitHubAppToken)
-              - ${{ if parameters.createIndexPr }}:
-                  - script: >-
-                      python "$(Pipeline.Workspace)/release-tooling/release_pipeline.py" index
-                      --directory "$(Pipeline.Workspace)/release-candidate"
-                      --record "$(Agent.TempDirectory)/publication/release.json"
-                      --work-dir "$(Agent.TempDirectory)/index-submission"
-                      --prepared "$(Pipeline.Workspace)/release-tooling/publication.json"
-                    displayName: Create index PR
-                    env:
-                      RELEASE_SOURCE_BRANCH: ${{ parameters.sourceBranch }}
-                      RELEASE_SOURCE_COMMIT: $(sourceCommit)
-                      RELEASE_GITHUB_TOKEN: $(IndexPrGitHubPat)
-                      INDEX_FORK_REPOSITORY: $(IndexForkRepository)
-                      RELEASE_MODE: ${{ parameters.mode }}
-                      RELEASE_CREATE_INDEX_PR: ${{ parameters.createIndexPr }}
-                      PYTHONNOUSERSITE: "1"
-                      PYTHONPATH: ""

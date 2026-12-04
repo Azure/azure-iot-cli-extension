@@ -7,7 +7,6 @@
 """Release orchestration with immutable candidates and explicit external publication."""
 
 import argparse
-import base64
 from copy import deepcopy
 from email.parser import Parser
 from email.utils import formatdate
@@ -32,7 +31,6 @@ import zlib
 
 
 REPOSITORY = "Azure/azure-iot-cli-extension"
-INDEX_REPOSITORY = "Azure/azure-cli-extensions"
 ADO = "https://dev.azure.com/azureiotdevxp/aziotcli/_apis"
 FEED = "https://pkgs.dev.azure.com/azureiotdevxp/aziotcli/_packaging/pip/pypi/simple/"
 BLOB_CONTAINER = "https://azedgecli.blob.core.windows.net/drop/"
@@ -234,7 +232,7 @@ def github(resource, **kwargs):
 
 def checkout(destination, resolving=False):
     if resolving:
-        if release_options()[0] in {"Draft", "Release"} or upload_wheel_to_blob():
+        if release_options() in {"Draft", "Release"} or upload_wheel_to_blob():
             automation_allowed()
     source_branch = branch(environment("RELEASE_SOURCE_BRANCH"))
     source_commit = None if resolving else commit(environment("RELEASE_SOURCE_COMMIT"))
@@ -274,7 +272,7 @@ def checkout(destination, resolving=False):
 
 def release_title(version, cohorts):
     naming = runpy.run_path(str(Path(__file__).with_name("pipeline_title.py")))
-    mode = release_options()[0]
+    mode = release_options()
     return naming["format_title"](
         "iot", identifier(environment("BUILD_BUILDID")), version,
         scopes=list(cohorts),
@@ -776,18 +774,15 @@ def automation_allowed():
 
 def release_options():
     mode = os.environ.get("RELEASE_MODE", "Validate")
-    index = os.environ.get("RELEASE_CREATE_INDEX_PR", "false").lower()
     skip_integration_tests()
     upload_wheel_to_blob()
-    if mode not in {"Validate", "Draft", "Release"} or index not in {"true", "false"}:
-        raise ValueError("Invalid release mode or createIndexPr option.")
-    if index == "true" and mode != "Release":
-        raise ValueError("createIndexPr requires Release mode and a public GitHub release.")
-    return mode, index == "true"
+    if mode not in {"Validate", "Draft", "Release"}:
+        raise ValueError("Invalid release mode.")
+    return mode
 
 
 def publication_allowed(*, draft=False, upload=False):
-    mode, _ = release_options()
+    mode = release_options()
     if upload:
         if not upload_wheel_to_blob():
             raise ValueError("Blob upload requires explicit uploadWheelToBlob opt-in.")
@@ -958,7 +953,7 @@ def upload_wheel(directory, receipt):
         error.wheel, error.size = wheel, size
         raise error from None
     result = {
-        "mode": release_options()[0], "status": status, "wheelUrl": url,
+        "mode": release_options(), "status": status, "wheelUrl": url,
         "sha256": wheel["sha256"], "length": size, "candidate": candidate,
     }
     try:
@@ -1155,36 +1150,6 @@ def verify_assets(release, candidate):
             raise ValueError("Public release assets do not match the qualified candidate.")
 
 
-def github_contents(repository, ref):
-    contents = github(f"repos/{repository}/contents/src/index.json?" + urlencode({"ref": ref}))
-    if contents.get("encoding") != "base64":
-        contents = github(f"repos/{repository}/git/blobs/{contents['sha']}")
-    if contents.get("encoding") != "base64":
-        raise ValueError("GitHub did not return base64 index content.")
-    return base64.b64decode(contents["content"], validate=False)
-
-
-def verify_index_change(before, after, entry):
-    prior = before["extensions"]["azure-iot"]
-    normalized = json.loads(json.dumps(after))
-    normalized["extensions"]["azure-iot"] = prior
-    if (normalized != before or after["extensions"]["azure-iot"] != prior + [entry]):
-        raise ValueError("Index update changed more than the verified candidate entry.")
-
-
-def verify_existing_index_branch(fork, ref, contents, entry):
-    comparison = github(
-        f"repos/{INDEX_REPOSITORY}/compare/main...{quote(fork.split('/')[0] + ':' + ref, safe='')}")
-    commits = comparison.get("commits", [])
-    if (len(commits) != 1 or comparison.get("ahead_by") != 1
-            or [item["filename"] for item in comparison.get("files", [])] != ["src/index.json"]
-            or len(commits[0]["parents"]) != 1
-            or commits[0]["parents"][0]["sha"] != comparison["merge_base_commit"]["sha"]):
-        raise ValueError("Existing index branch has unrelated commits or files; refusing to overwrite it.")
-    before = json.loads(github_contents(INDEX_REPOSITORY, comparison["merge_base_commit"]["sha"]))
-    verify_index_change(before, json.loads(contents), entry)
-
-
 def index_metadata(wheel, destination):
     if Path(environment("VIRTUAL_ENV")).resolve() != Path(sys.prefix).resolve():
         raise ValueError("Index metadata generation requires the activated tooling virtual environment.")
@@ -1272,7 +1237,7 @@ def publication_release(candidate, preparation, receipt, draft_only):
 
 
 def publish(directory, receipt, prepared):
-    draft_only = release_options()[0] == "Draft"
+    draft_only = release_options() == "Draft"
     publication_allowed(draft=draft_only)
     candidate, preparation = verify_publication_inputs(directory, prepared)
     waiver = "Integration tests skipped by release waiver." if candidate.get("skipIntegrationTests") else ""
@@ -1313,7 +1278,7 @@ def publish(directory, receipt, prepared):
         verify_assets(staged, candidate)
         result = {"release": release["id"], "tag": tag, "draft": True, "candidate": candidate}
         write(receipt, result)
-        print(f"Staged draft {release['id']} for {tag}; no tag creation, publication or index PR.", flush=True)
+        print(f"Staged draft {release['id']} for {tag}; no tag creation or publication.", flush=True)
         return result
     if release["draft"]:
         current_tag = tag_commit(tag)
@@ -1338,88 +1303,6 @@ def publish(directory, receipt, prepared):
     return result
 
 
-def index_pull_request(directory, receipt, work_dir, prepared):
-    publication_allowed()
-    if not release_options()[1]:
-        raise ValueError("Index submission requires explicit createIndexPr opt-in.")
-    candidate, preparation = verify_publication_inputs(directory, prepared)
-    publication = read(receipt)
-    if publication["candidate"] != candidate:
-        raise ValueError("Publication receipt belongs to a different candidate.")
-    expected_url = (f"https://github.com/{REPOSITORY}/releases/download/"
-                    f"v{candidate['wheel']['version']}/{candidate['wheel']['file']}")
-    if publication["wheelUrl"] != expected_url:
-        raise ValueError("Index URL differs from the qualified release.")
-    release = find_release(publication["tag"])
-    if (release is None or release["draft"] or release["id"] != publication["release"]
-            or tag_commit(publication["tag"]) != candidate["sourceCommit"]):
-        raise ValueError("A public release of the qualified commit is required before index submission.")
-    verify_public_assets(release, candidate)
-    fork = environment("INDEX_FORK_REPOSITORY")
-    if not re.fullmatch(r"[A-Za-z0-9-]+/azure-cli-extensions", fork) or fork == INDEX_REPOSITORY:
-        raise ValueError("Configure an approved automation fork, not the upstream index repository.")
-    fork_info = github(f"repos/{fork}")
-    if not fork_info.get("fork") or fork_info.get("parent", {}).get("full_name") != INDEX_REPOSITORY:
-        raise ValueError("The configured repository is not a fork of the official index.")
-    work_dir.mkdir(parents=True, exist_ok=True)
-    source_sha = commit(github(f"repos/{INDEX_REPOSITORY}/git/ref/heads/main")["object"]["sha"])
-    before = json.loads(github_contents(INDEX_REPOSITORY, source_sha))
-    prior = before["extensions"].get("azure-iot", [])
-    same_version = [entry for entry in prior if entry["metadata"]["version"] == candidate["wheel"]["version"]]
-    if same_version:
-        if (len(same_version) != 1 or same_version[0]["sha256Digest"] != candidate["wheel"]["sha256"]
-                or same_version[0]["downloadUrl"] != expected_url):
-            raise ValueError("The index already contains conflicting metadata for this version.")
-        print("The exact candidate is already indexed; no duplicate PR was created.")
-        return {"status": "already-indexed"}
-    after = json.loads(json.dumps(before))
-    added = preparation["indexEntry"]
-    after["extensions"].setdefault("azure-iot", []).append(added)
-    verify_index_change(before, after, added)
-    if (added["metadata"]["version"] != candidate["wheel"]["version"]
-            or added["sha256Digest"] != candidate["wheel"]["sha256"]
-            or added["filename"] != candidate["wheel"]["file"] or added["downloadUrl"] != expected_url):
-        raise ValueError("Index update changed more than the verified candidate entry.")
-    index_path = work_dir / "index.json"
-    index_path.write_text(json.dumps(after, indent=4, sort_keys=True), encoding="utf-8")
-    release_branch = f"release/azure-iot-{candidate['wheel']['version']}"
-    ref = github(f"repos/{fork}/git/ref/heads/{quote(release_branch, safe='')}", missing=True)
-    encoded = base64.b64encode(index_path.read_bytes()).decode()
-    if ref:
-        contents = github_contents(fork, release_branch)
-        if ref["object"]["sha"] != source_sha:
-            verify_existing_index_branch(fork, release_branch, contents, added)
-        elif contents != index_path.read_bytes():
-            old = github(f"repos/{fork}/contents/src/index.json?" + urlencode({"ref": release_branch}))
-            github(f"repos/{fork}/contents/src/index.json", method="PUT", data={
-                "message": f"Update azure-iot to {candidate['wheel']['version']}",
-                "content": encoded, "sha": old["sha"], "branch": release_branch,
-            })
-    else:
-        github(f"repos/{fork}/git/refs", method="POST",
-               data={"ref": f"refs/heads/{release_branch}", "sha": source_sha})
-        old = github(f"repos/{fork}/contents/src/index.json?" + urlencode({"ref": release_branch}))
-        github(f"repos/{fork}/contents/src/index.json", method="PUT", data={
-            "message": f"Update azure-iot to {candidate['wheel']['version']}",
-            "content": encoded, "sha": old["sha"], "branch": release_branch,
-        })
-    head = f"{fork.split('/')[0]}:{release_branch}"
-    existing = github(f"repos/{INDEX_REPOSITORY}/pulls?" + urlencode({"head": head, "base": "main", "state": "open"}))
-    if len(existing) > 1:
-        raise ValueError("Multiple open index PRs reference the release branch.")
-    result = existing[0] if existing else github(f"repos/{INDEX_REPOSITORY}/pulls", method="POST", data={
-        "title": f"[azure-iot] Update to {candidate['wheel']['version']}", "head": head, "base": "main",
-        "body": (f"Release: https://github.com/{REPOSITORY}/releases/tag/{publication['tag']}\n\n"
-                 f"Source: `{candidate['sourceCommit']}`\n\nWheel SHA-256: `{candidate['wheel']['sha256']}`\n\n"
-                 + ("Integration tests skipped by release waiver. " if candidate.get("skipIntegrationTests")
-                    else "Qualified by the Azure IoT CLI ADO release pipeline. ")
-                 + "Index-team review is required; "
-                 "this automation does not merge the PR."),
-    })
-    print(f"Index review required: {result['html_url']}", flush=True)
-    return {"status": "review-required", "url": result["html_url"]}
-
-
 def run_blob_upload(directory, receipt):
     try:
         result = upload_wheel(directory, receipt)
@@ -1433,7 +1316,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("operation", choices=[
         "options", "resolve", "checkout", "build", "candidate", "verify", "integrate", "cancel",
-        "verify-integration", "index-check", "feed-environment", "prepare-publication", "publish", "index",
+        "verify-integration", "index-check", "feed-environment", "prepare-publication", "publish",
         "unit-constraints", "unit-inventory", "prepare-upload", "upload",
         "runtime-receipt", "windows-runtime", "assemble-runtime",
     ])
@@ -1445,11 +1328,11 @@ def main():
     parser.add_argument("--inventory", type=Path)
     args = parser.parse_args()
     if args.operation == "options":
-        mode, create_index_pr = release_options()
+        mode = release_options()
         skipped = skip_integration_tests()
         if skipped:
             print("##vso[task.logissue type=warning]Integration tests skipped by release waiver.")
-        print(json.dumps({"mode": mode, "createIndexPr": create_index_pr, "skipIntegrationTests": skipped,
+        print(json.dumps({"mode": mode, "skipIntegrationTests": skipped,
                           "uploadWheelToBlob": upload_wheel_to_blob()}))
     elif args.operation in ("resolve", "checkout"):
         checkout(args.source, resolving=args.operation == "resolve")
@@ -1488,9 +1371,6 @@ def main():
         run_blob_upload(args.directory, args.record)
     elif args.operation == "index-check":
         index_check(args.source, args.directory, args.work_dir)
-    elif args.operation == "index":
-        result = index_pull_request(args.directory, args.record, args.work_dir, args.prepared)
-        write(args.work_dir / "index-pr.json", result)
 
 
 if __name__ == "__main__":
