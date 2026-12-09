@@ -343,14 +343,13 @@ class GuardedArm(OWNED["Arm"]):
             time.sleep(1)
             self.authorize()
             expected = self.approved[resource].get("etag")
-            if OWNED["resource_type"](resource) in OWNED["UNCONDITIONAL_DELETE_TYPES"]:
-                # These types reject If-Match, so re-verify ownership and version immediately before DELETE.
+            actual = (headers or {}).get("If-Match")
+            if not actual:
+                # Without a server-side precondition, re-verify ownership, state and version immediately before DELETE.
                 current = self.verify(resource, api)
-                if current is None:
+                if current is None or not OWNED["creation_settled"](current):
                     raise Deferred("Resource changed after the cleanup plan was inspected.")
                 actual = current.get("etag")
-            else:
-                actual = (headers or {}).get("If-Match")
             if expected and actual != expected:
                 raise Deferred("Resource changed after the cleanup plan was inspected.")
             self.budget["remaining"] -= 1

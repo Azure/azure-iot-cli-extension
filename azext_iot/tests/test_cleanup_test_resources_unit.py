@@ -293,15 +293,20 @@ def test_delete_guard_rechecks_live_status_etag_and_budget(cleanup, owned, mocke
         arm.request("PUT", resource, "2023-05-01")
 
 
+@pytest.mark.parametrize("kind", ["microsoft.network/privateendpoints", "microsoft.deviceupdate/accounts"])
 @pytest.mark.parametrize("approved,status,live,outcome", [
     ("original", 200, {"etag": "original"}, None), ("original", 200, {"etag": "changed"}, "changed"),
-    ("original", 404, {}, "changed"), (None, 404, {}, "changed"), (None, 200, {}, None),
+    ("original", 404, {}, "changed"), (None, 404, {}, "changed"), (None, 200, {"etag": None}, None),
+    (None, 200, {"etag": None, "properties": {"provisioningState": "Updating"}}, "changed"),
     ("original", 200, {"etag": "original", "tags": {"cliTestOwner": "b" * 64}}, "Refusing"),
+    (None, 200, {"etag": None, "tags": {"cliTestOwner": "b" * 64}}, "Refusing"),
 ])
-def test_delete_guard_reverifies_types_that_reject_if_match(cleanup, owned, mocker, approved, status, live, outcome):
+def test_delete_guard_reverifies_deletes_without_if_match(
+        cleanup, owned, mocker, kind, approved, status, live, outcome):
     journal, _, value, _ = owned
-    resource = journal.group + "/providers/microsoft.network/privateendpoints/owned"
-    assert cleanup.OWNED["delete_headers"](resource, "original") == {}
+    resource = journal.group + f"/providers/{kind}/owned"
+    if cleanup.OWNED["delete_headers"](resource, live.get("etag")):
+        pytest.skip("Conditional deletes are covered by the If-Match guard test.")
     calls = []
     current = {**value, "id": resource, **live}
     mocker.patch.object(cleanup.time, "sleep", side_effect=lambda _: calls.append("sleep"))
