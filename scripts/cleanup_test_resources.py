@@ -295,6 +295,13 @@ def inventory(arm):
     return result
 
 
+def settled(resource, current):
+    return OWNED["creation_settled"](current) and (
+        OWNED["resource_type"](resource) != OWNED["DEPLOYMENT_TYPE"]
+        or (current.get("properties", {}).get("provisioningState") or "").lower() in OWNED["TERMINAL_STATES"]
+    )
+
+
 def snapshot(journal, arm, resources, exclusions):
     records = journal.records()
     selected = {key: value for key, value in resources.items() if journal.owns(value)}
@@ -320,10 +327,7 @@ def snapshot(journal, arm, resources, exclusions):
             current = arm.verify(resource, api)
         if current is not None:
             protected(resource, current)
-            if (not OWNED["creation_settled"](current)
-                    or OWNED["resource_type"](resource) == OWNED["DEPLOYMENT_TYPE"]
-                    and current.get("properties", {}).get("provisioningState", "").lower()
-                    not in OWNED["TERMINAL_STATES"]):
+            if not settled(resource, current):
                 raise Deferred("Azure provisioning/deletion is still pending.")
             result[resource] = current
     return result
@@ -347,7 +351,7 @@ class GuardedArm(OWNED["Arm"]):
             if not actual:
                 # Without a server-side precondition, re-verify ownership, state and version immediately before DELETE.
                 current = self.verify(resource, api)
-                if current is None or not OWNED["creation_settled"](current):
+                if current is None or not settled(resource, current):
                     raise Deferred("Resource changed after the cleanup plan was inspected.")
                 actual = current.get("etag")
             if expected and actual != expected:

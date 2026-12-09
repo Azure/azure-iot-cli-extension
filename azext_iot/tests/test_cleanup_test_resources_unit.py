@@ -325,6 +325,31 @@ def test_delete_guard_reverifies_deletes_without_if_match(
     assert arm.budget["remaining"] == (0 if outcome is None else 1)
 
 
+@pytest.mark.parametrize("state,deleted", [("Succeeded", True), (None, False), ("Running", False)])
+def test_delete_guard_requires_terminal_deployment_state_like_snapshot(cleanup, owned, mocker, state, deleted):
+    journal, _, _, _ = owned
+    resource = journal.group + "/providers/microsoft.resources/deployments/owned"
+    properties = {"parameters": {"cliTestOwner": {"value": journal.owner}}}
+    current = {"id": resource, "properties": {**properties, **({"provisioningState": state} if state else {})}}
+    request = mocker.patch.object(cleanup.GuardedArm.__bases__[0], "request", side_effect=lambda method, *_, **__: (
+        (200, deepcopy(current), {}) if method == "GET" else (202, None, {})
+    ))
+    mocker.patch.object(cleanup.time, "sleep")
+    arm = cleanup.GuardedArm.__new__(cleanup.GuardedArm)
+    arm.journal, arm.authorize, arm.budget = journal, Mock(), {"remaining": 1}
+    arm.approved = {resource: {"id": resource, "properties": {**properties, "provisioningState": "Succeeded"}}}
+    snapshot = Mock(verify=Mock(return_value=deepcopy(current)), api_for=Mock(return_value="2023-05-01"))
+    if deleted:
+        arm.request("DELETE", resource, "2023-05-01")
+        assert cleanup.snapshot(journal, snapshot, {resource: current}, set()) == {resource: current}
+    else:
+        with pytest.raises(cleanup.Deferred):
+            arm.request("DELETE", resource, "2023-05-01")
+        with pytest.raises(cleanup.Deferred, match="pending"):
+            cleanup.snapshot(journal, snapshot, {resource: current}, set())
+    assert [call.args[0] for call in request.call_args_list] == ["GET", "DELETE"][:1 + deleted]
+
+
 @pytest.fixture
 def execution(cleanup, evidence, owned, tmp_path, mocker):
     mocker.patch.object(cleanup, "datetime", wraps=datetime).now.return_value = NOW
