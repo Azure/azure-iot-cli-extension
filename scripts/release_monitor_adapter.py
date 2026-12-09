@@ -165,12 +165,56 @@ def adapt_harness(output, manifest):
                 "adaptedSha256": hashlib.sha256(text.encode()).hexdigest(),
             })
     changes.extend(adapt_storage_fixtures(output))
+    changes.extend(adapt_adu_instance_timeout(output))
     if manifest.get("cloudKey") == "fairfax":
         changes.extend(adapt_fairfax_timeouts(output))
     return {
         "version": 1, "sourceCommit": manifest["testSourceCommit"],
         "automationCommit": manifest["automationCommit"], "files": changes,
     }
+
+
+def _module_pytestmark(tree):
+    matches = [node for node in tree.body if isinstance(node, ast.Assign)
+               and [ast.unparse(target) for target in node.targets] == ["pytestmark"]]
+    if len(matches) != 1:
+        raise ValueError("Selected source has an incompatible ADU instance module marker.")
+    return matches[0]
+
+
+def adapt_adu_instance_timeout(output):
+    """Adopt the current ADU instance-module marker when frozen source only lacks its timeout."""
+    relative = "azext_iot/tests/deviceupdate/test_adu_update_int.py"
+    path = output / relative
+    if not path.is_file():
+        return []
+    original = path.read_text(encoding="utf-8")
+    previous = _module_pytestmark(ast.parse(original))
+    current_text = (ROOT / relative).read_text(encoding="utf-8")
+    replacement = _module_pytestmark(ast.parse(current_text))
+    markers = replacement.value.elts if isinstance(replacement.value, ast.List) else []
+    if ([ast.unparse(item.func) if isinstance(item, ast.Call) else None for item in markers]
+            != ["pytest.mark.adu_infrastructure", "pytest.mark.timeout"]):
+        raise ValueError("Current ADU instance module marker changed shape.")
+    infrastructure = markers[0]
+    if isinstance(previous.value, ast.List):
+        if ast.dump(previous.value) == ast.dump(replacement.value):
+            return []
+        raise ValueError("Selected source has an incompatible ADU instance module marker.")
+    if ast.dump(previous.value) != ast.dump(infrastructure):
+        raise ValueError("Selected source has an incompatible ADU instance module marker.")
+    lines = original.splitlines(keepends=True)
+    content = current_text.splitlines(keepends=True)[replacement.lineno - 1:replacement.end_lineno]
+    lines[previous.lineno - 1:previous.end_lineno] = content
+    text = "".join(lines)
+    ast.parse(text)
+    path.write_text(text, encoding="utf-8")
+    return [{
+        "path": relative, "symbols": ["pytestmark"],
+        "reason": "Let ADU instance provisioning outlive the global 900-second timeout so account cleanup succeeds.",
+        "originalSha256": hashlib.sha256(original.encode()).hexdigest(),
+        "adaptedSha256": hashlib.sha256(text.encode()).hexdigest(),
+    }]
 
 
 def adapt_fairfax_timeouts(output):

@@ -32,6 +32,8 @@ GRACE = timedelta(hours=6)
 MAX_BYTES = 64 * 1024 * 1024
 MAX_BUILDS, MAX_MANIFESTS, MAX_OWNERS, MAX_DELETES = 100, 200, 10, 50
 PROFILE_SECONDS = 300
+# Device Update allows 50 accounts per subscription and the limit cannot be raised.
+ADU_ACCOUNT_WARNING = 40
 ERRORS = (ValueError, RuntimeError, OSError, KeyError, TypeError, BadZipFile, CLIError, subprocess.SubprocessError)
 
 
@@ -338,12 +340,20 @@ class GuardedArm(OWNED["Arm"]):
         if method == "DELETE":
             if resource not in self.approved or self.budget["remaining"] <= 0:
                 raise Deferred("Delete is outside the inspected plan or exceeds its budget.")
+            time.sleep(1)
             self.authorize()
             expected = self.approved[resource].get("etag")
-            if expected and (headers or {}).get("If-Match") != expected:
+            if OWNED["resource_type"](resource) in OWNED["UNCONDITIONAL_DELETE_TYPES"]:
+                # These types reject If-Match, so re-verify ownership and version immediately before DELETE.
+                current = self.verify(resource, api)
+                if current is None:
+                    raise Deferred("Resource changed after the cleanup plan was inspected.")
+                actual = current.get("etag")
+            else:
+                actual = (headers or {}).get("If-Match")
+            if expected and actual != expected:
                 raise Deferred("Resource changed after the cleanup plan was inspected.")
             self.budget["remaining"] -= 1
-            time.sleep(1)
         return super().request(method, resource, api, body, headers, query)
 
 
@@ -416,15 +426,37 @@ def inspect_owner(ado, build, artifact, artifacts, profile, resources, output, r
         report["errors"].append(f"Build {build['id']} artifact {artifact['name']}: {error_message(error)}")
 
 
+def adu_account_warning(profile):
+    """Read-only quota check; failures are reported but never block cleanup."""
+    if profile["product"] != "azure-iot":
+        return None
+    try:
+        count = json.loads(subprocess.check_output([
+            "az", "resource", "list", "--subscription", profile["subscription"],
+            "--resource-type", "Microsoft.DeviceUpdate/accounts", "--query", "length(@)", "--output", "json",
+        ], text=True, timeout=60))
+    except (ValueError, OSError, subprocess.SubprocessError) as error:
+        return f"Device Update account count is unavailable: {type(error).__name__}."
+    if not isinstance(count, int) or isinstance(count, bool):
+        return "Device Update account count is unavailable: unexpected response."
+    if count >= ADU_ACCOUNT_WARNING:
+        return (f"Subscription has {count} Device Update accounts; new ADU tests fail at the limit of 50. "
+                "Delete leaked test-adu-* accounts.")
+    return None
+
+
 def run(profile, mode, build_id, output, exclusions, *, ado=None, deadline=None):
     deadline = time.monotonic() + PROFILE_SECONDS if deadline is None else deadline
-    report = {"mode": mode, "owners": [], "resources": [], "errors": [], "limits": [], "skippedBuilds": []}
+    report = {"mode": mode, "owners": [], "resources": [], "errors": [], "limits": [], "skippedBuilds": [],
+              "warnings": []}
+    verified = False
     try:
         account = json.loads(subprocess.check_output(
             ["az", "account", "show", "--output", "json"], text=True, timeout=60,
         ))
         if account["id"].lower() != profile["subscription"].lower() or account["environmentName"] != profile["cloud"]:
             raise ValueError("Azure service connection does not match the approved profile.")
+        verified = True
         resources = {}
         for group in profile["groups"]:
             path = output / "inventory" / group / "manifest.json"
@@ -468,8 +500,14 @@ def run(profile, mode, build_id, output, exclusions, *, ado=None, deadline=None)
         outcomes = {entry["owner"]: entry["status"] for entry in report["owners"] if "owner" in entry}
         for resource in report["resources"]:
             resource["status"] = outcomes.get(resource["owner"], resource["status"])
+        # Probe after cleanup so it cannot consume the profile budget.
+        warning = adu_account_warning(profile) if verified else None
+        if warning:
+            report["warnings"].append(warning)
         write(output / "report.json", report)
     print(json.dumps({key: len(report[key]) for key in ("owners", "resources", "errors", "limits")}))
+    for warning in report["warnings"]:
+        print(f"##vso[task.logissue type=warning]{warning}")
     if report["limits"] or any(entry["status"] == "deferred" for entry in report["owners"]):
         print("##vso[task.logissue type=warning]Cleanup has deferred work; inspect the retained report before retrying.")
     if report["errors"]:

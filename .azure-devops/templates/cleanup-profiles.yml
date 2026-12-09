@@ -9,6 +9,9 @@ parameters:
     type: string
     default: public
     values: [public, all, iot-public, iot-fairfax, iot-mooncake, aio-public, aio-fairfax]
+  - name: scheduledDelete
+    type: object
+    default: []
   - name: targets
     type: object
     default:
@@ -40,7 +43,10 @@ steps:
                   --mode "$MODE" --build-id "$PRODUCER_BUILD" --output cleanup-report
             env:
               PROFILE: ${{ target.name }}
-              MODE: ${{ parameters.mode }}
+              ${{ if and(eq(variables['Build.Reason'], 'Schedule'), containsValue(parameters.scheduledDelete, target.name)) }}:
+                MODE: delete
+              ${{ else }}:
+                MODE: ${{ parameters.mode }}
               PRODUCER_BUILD: ${{ parameters.buildId }}
               SYSTEM_ACCESSTOKEN: $(System.AccessToken)
               EXCLUSIONS: $(Exclusions)

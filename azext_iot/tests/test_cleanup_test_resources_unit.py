@@ -10,6 +10,7 @@ import importlib.util
 from io import BytesIO
 import json
 from pathlib import Path
+import subprocess
 import time
 from unittest.mock import Mock
 from zipfile import ZipFile
@@ -292,6 +293,33 @@ def test_delete_guard_rechecks_live_status_etag_and_budget(cleanup, owned, mocke
         arm.request("PUT", resource, "2023-05-01")
 
 
+@pytest.mark.parametrize("approved,status,live,outcome", [
+    ("original", 200, {"etag": "original"}, None), ("original", 200, {"etag": "changed"}, "changed"),
+    ("original", 404, {}, "changed"), (None, 404, {}, "changed"), (None, 200, {}, None),
+    ("original", 200, {"etag": "original", "tags": {"cliTestOwner": "b" * 64}}, "Refusing"),
+])
+def test_delete_guard_reverifies_types_that_reject_if_match(cleanup, owned, mocker, approved, status, live, outcome):
+    journal, _, value, _ = owned
+    resource = journal.group + "/providers/microsoft.network/privateendpoints/owned"
+    assert cleanup.OWNED["delete_headers"](resource, "original") == {}
+    calls = []
+    current = {**value, "id": resource, **live}
+    mocker.patch.object(cleanup.time, "sleep", side_effect=lambda _: calls.append("sleep"))
+    mocker.patch.object(cleanup.GuardedArm.__bases__[0], "request", side_effect=lambda method, *_, **__: (
+        calls.append(method) or ((status, deepcopy(current), {}) if method == "GET" else (202, None, {}))
+    ))
+    arm = cleanup.GuardedArm.__new__(cleanup.GuardedArm)
+    arm.journal, arm.authorize, arm.budget = journal, Mock(), {"remaining": 1}
+    arm.approved = {resource: {**value, "id": resource, "etag": approved}}
+    if outcome is None:
+        assert arm.request("DELETE", resource, "2023-05-01", headers={}) == (202, None, {})
+    else:
+        with pytest.raises((cleanup.Deferred, ValueError), match=outcome):
+            arm.request("DELETE", resource, "2023-05-01", headers={})
+    assert calls == ["sleep", "GET"] + (["DELETE"] if outcome is None else [])
+    assert arm.budget["remaining"] == (0 if outcome is None else 1)
+
+
 @pytest.fixture
 def execution(cleanup, evidence, owned, tmp_path, mocker):
     mocker.patch.object(cleanup, "datetime", wraps=datetime).now.return_value = NOW
@@ -357,6 +385,49 @@ def test_report_classifies_without_invoking_cleanup(cleanup, evidence, owned, ex
     assert (tmp_path / "report/evidence" / owned[0].owner / "original.json").exists()
     assert all(method == "GET" for method, _ in execution["calls"])
     cleanup.OWNED["cleanup"].assert_not_called()
+
+
+@pytest.mark.parametrize("output,expected", [
+    ("39", None), ("40", "40 Device Update accounts"), ("true", "unexpected response"),
+    (FileNotFoundError(), "unavailable: FileNotFoundError"), (subprocess.TimeoutExpired("az", 60), "TimeoutExpired"),
+])
+def test_adu_account_warning_is_subscription_wide_and_never_blocks_cleanup(cleanup, mocker, output, expected):
+    profile = json.loads((ROOT / ".azure-devops/cleanup-profiles.json").read_text())["iot-public"]
+    az = mocker.patch.object(cleanup.subprocess, "check_output", **(
+        {"side_effect": output} if isinstance(output, Exception) else {"return_value": output}
+    ))
+    warning = cleanup.adu_account_warning(profile)
+    assert warning is None if expected is None else expected in warning
+    command = az.call_args.args[0]
+    assert command[command.index("--subscription") + 1] == profile["subscription"]
+    assert "--resource-group" not in command and "Microsoft.DeviceUpdate/accounts" in command
+    assert cleanup.adu_account_warning({**profile, "product": "azure-iot-ops"}) is None
+    assert az.call_count == 1
+
+
+def test_adu_account_warning_runs_after_cleanup_and_is_reported(cleanup, evidence, execution, tmp_path, mocker, capsys):
+    if evidence["filename"] != "manifest.json":
+        pytest.skip("Device Update quota applies to IoT profiles.")
+    account = json.dumps({"id": evidence["profile"]["subscription"], "environmentName": evidence["profile"]["cloud"]})
+
+    def az(command, **_):
+        if command[:3] == ["az", "account", "show"]:
+            return account
+        assert any(method == "DELETE" for method, _ in execution["calls"]), "Quota probe ran before cleanup."
+        return "45"
+
+    mocker.patch.object(cleanup.subprocess, "check_output", side_effect=az)
+    result = cleanup.run(evidence["profile"], "delete", 0, tmp_path, set(), ado=evidence["ado"])
+    assert result["owners"][0]["status"] == "absent" and not result["errors"]
+    assert result["warnings"] == json.loads((tmp_path / "report.json").read_text())["warnings"]
+    assert "45 Device Update accounts" in result["warnings"][0]
+    assert "##vso[task.logissue type=warning]Subscription has 45" in capsys.readouterr().out
+    probe = mocker.patch.object(cleanup.subprocess, "check_output", return_value=json.dumps({
+        "id": "00000000-0000-0000-0000-000000000000", "environmentName": evidence["profile"]["cloud"],
+    }))
+    with pytest.raises(RuntimeError, match="incomplete"):
+        cleanup.run(evidence["profile"], "report", 0, tmp_path, set(), ado=evidence["ado"])
+    assert probe.call_count == 1
 
 
 @pytest.mark.parametrize("behavior,expected,deletes", [
@@ -541,3 +612,14 @@ def test_pipeline_is_report_first_daily_and_does_not_mask_scope_failures():
     assert task["condition"] == "succeededOrFailed()"
     assert "continueOnError" not in task
     assert job["steps"][-1]["condition"] == "always()"
+    # Only scheduled runs auto-delete, and only for opted-in targets; manual runs honor the selected mode.
+    assert parameters["scheduledDelete"]["default"] == []
+    call = next(step for step in job["steps"] if step.get("template") == "templates/cleanup-profiles.yml")
+    assert call["parameters"]["scheduledDelete"] == ["iot-public"]
+    env = task["env"]
+    assert "MODE" not in env
+    assert env[
+        "${{ if and(eq(variables['Build.Reason'], 'Schedule'), "
+        "containsValue(parameters.scheduledDelete, target.name)) }}"
+    ] == {"MODE": "delete"}
+    assert env["${{ else }}"] == {"MODE": "${{ parameters.mode }}"}

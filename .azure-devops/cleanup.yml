@@ -5,10 +5,11 @@ appendCommitMessageToRunName: false
 trigger: none
 pr: none
 
-# Scheduled runs report Public only; sovereign profiles are held pending policy and authorization.
+# Scheduled runs delete eligible IoT Public owners and report AIO Public; sovereign profiles are held pending policy
+# and authorization. Manual runs use the selected mode.
 schedules:
   - cron: "0 13 * * *"
-    displayName: "Daily Public owned-resource report (13:00 UTC)"
+    displayName: "Daily Public owned-resource cleanup (13:00 UTC)"
     branches:
       include:
         - dev
@@ -51,6 +52,7 @@ jobs:
           profile: ${{ parameters.profile }}
           mode: ${{ parameters.mode }}
           buildId: ${{ parameters.buildId }}
+          scheduledDelete: [iot-public]
       - publish: cleanup-report
         artifact: cleanup-report-$(System.JobAttempt)
         displayName: Retain classification and ownership evidence

@@ -371,6 +371,75 @@ def test_fairfax_timeout_adapter_preserves_current_budgets_and_rejects_changed_l
     assert path.read_text(encoding="utf-8") == original
 
 
+LEGACY_ADU_MARKER = (
+    "pytestmark = pytest.mark.adu_infrastructure(\n"
+    "    location=\"westus2\",\n"
+    "    instance_count=1,\n"
+    "    instance_diagnostics=True,\n"
+    "    instance_diagnostics_user_storage=True)\n"
+)
+
+
+@pytest.mark.parametrize("source", ["legacy", "current", "changed", "missing"])
+def test_adu_instance_timeout_adapter_adopts_current_marker_only_for_legacy_contract(
+        monitor, mocker, tmp_path, source):
+    mocker.patch.dict("sys.modules", {"release_monitor": monitor})
+    spec = importlib.util.spec_from_file_location("adu_timeout_adapter", ROOT / "scripts/release_monitor_adapter.py")
+    adapter = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(adapter)
+    relative = "azext_iot/tests/deviceupdate/test_adu_update_int.py"
+    current = (ROOT / relative).read_text(encoding="utf-8")
+    original = f"import pytest\n\n\n{LEGACY_ADU_MARKER}\n\ndef test_instance(fixture):\n    assert fixture\n"
+    if source == "current":
+        original = current
+    elif source == "changed":
+        original = original.replace("instance_count=1", "instance_count=2")
+    path = tmp_path / relative
+    if source != "missing":
+        path.parent.mkdir(parents=True)
+        path.write_text(original, encoding="utf-8")
+    if source == "missing":
+        assert adapter.adapt_adu_instance_timeout(tmp_path) == []
+        return
+    if source == "changed":
+        with pytest.raises(ValueError, match="incompatible ADU"):
+            adapter.adapt_adu_instance_timeout(tmp_path)
+        assert path.read_text(encoding="utf-8") == original
+        return
+    result = adapter.adapt_adu_instance_timeout(tmp_path)
+    changed = path.read_text(encoding="utf-8")
+    if source == "current":
+        assert result == [] and changed == original
+        return
+    marker, = [node for node in ast.parse(changed).body if isinstance(node, ast.Assign)]
+    timeout = marker.value.elts[1]
+    assert ast.unparse(timeout) == "pytest.mark.timeout(2700, func_only=False)"
+    assert changed.replace(ast.get_source_segment(changed, marker), "") == original.replace(LEGACY_ADU_MARKER, "\n")
+    change, = result
+    assert change["path"] == relative and change["symbols"] == ["pytestmark"]
+    assert change["originalSha256"] == hashlib.sha256(original.encode()).hexdigest()
+    assert change["adaptedSha256"] == hashlib.sha256(changed.encode()).hexdigest()
+    assert adapter.adapt_adu_instance_timeout(tmp_path) == []
+    assert path.read_text(encoding="utf-8") == changed
+
+
+def test_adu_instance_timeout_adapter_rejects_changed_current_marker(monitor, mocker, monkeypatch, tmp_path):
+    mocker.patch.dict("sys.modules", {"release_monitor": monitor})
+    spec = importlib.util.spec_from_file_location("adu_timeout_donor", ROOT / "scripts/release_monitor_adapter.py")
+    adapter = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(adapter)
+    relative = "azext_iot/tests/deviceupdate/test_adu_update_int.py"
+    monkeypatch.setattr(adapter, "ROOT", tmp_path / "automation")
+    donor, source = adapter.ROOT / relative, tmp_path / "stage" / relative
+    for path in (donor, source):
+        path.parent.mkdir(parents=True)
+    donor.write_text("pytestmark = [pytest.mark.timeout(2700)]\n", encoding="utf-8")
+    source.write_text(LEGACY_ADU_MARKER, encoding="utf-8")
+    with pytest.raises(ValueError, match="changed shape"):
+        adapter.adapt_adu_instance_timeout(tmp_path / "stage")
+    assert source.read_text(encoding="utf-8") == LEGACY_ADU_MARKER
+
+
 @pytest.mark.parametrize("track,expected", [("ga", "1.0.1"), ("preview", "1.2.0b1")])
 def test_select_published_track_without_drafts(monitor, mocker, track, expected):
     mocker.patch.object(monitor, "tag_commit", return_value=SOURCE)
@@ -654,6 +723,11 @@ def test_staging_preserves_released_cases_manifests_and_product(
     monitor.write_json(helpers / "ci_budgets.json", {"ADU": {"ado": {"phase_minutes": 210}}})
     frozen_budget = {"ADU": {"test_dir": "frozen-tests", "job_timeout_minutes": 150}}
     monitor.write_json(directory / "source/azext_iot/tests/ci_budgets.json", frozen_budget)
+    adu = "azext_iot/tests/deviceupdate/test_adu_update_int.py"
+    for root, text in ((automation, (ROOT / adu).read_text(encoding="utf-8")),
+                       (directory / "source", f"import pytest\n\n{LEGACY_ADU_MARKER}")):
+        (root / adu).parent.mkdir(parents=True)
+        (root / adu).write_text(text, encoding="utf-8")
     monkeypatch.setattr(adapter, "ROOT", automation)
     mocker.patch.object(adapter, "verify_bundle", return_value=manifest)
     monkeypatch.setenv("BUILD_SOURCEVERSION", AUTOMATION)
@@ -675,6 +749,7 @@ def test_staging_preserves_released_cases_manifests_and_product(
         assert not (destination / "azext_iot/tests/_ado_pipeline.py").exists()
         compatibility.assert_not_called()
         assert "testCompatibility" not in staged
+        assert (destination / adu).read_bytes() == (directory / "source" / adu).read_bytes()
     else:
         assert monitor.read_json(destination / "azext_iot/tests/ci_budgets.json") == {
             "ADU": {**frozen_budget["ADU"], "ado": {"phase_minutes": 210}},
@@ -683,9 +758,11 @@ def test_staging_preserves_released_cases_manifests_and_product(
         assert (destination / "azext_iot/tests/_hub_phase_runner.py").read_text() == "current watchdog setup"
         assert (destination / "azext_iot/tests/_ado_pipeline.py").read_text() == "current protocol"
         compatibility.assert_called_once()
+        assert "pytest.mark.timeout(2700, func_only=False)" in (destination / adu).read_text(encoding="utf-8")
+        change, = staged["testCompatibility"].pop("files")
+        assert change["path"] == adu and change["symbols"] == ["pytestmark"]
         assert staged["testCompatibility"] == {
-            "version": 1, "sourceCommit": manifest["testSourceCommit"],
-            "automationCommit": AUTOMATION, "files": [],
+            "version": 1, "sourceCommit": manifest["testSourceCommit"], "automationCommit": AUTOMATION,
         }
     with pytest.raises(ValueError, match="fresh"):
         adapter.stage(directory, destination)
