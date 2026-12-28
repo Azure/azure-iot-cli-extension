@@ -52,9 +52,9 @@ variables:
       - name: TestAzureCloud
         value: AzureChinaCloud
       - name: TestAzureServiceConnection
-        value: sc-iot-cli-mooncake-it
+        value: sc-iot-cli-mooncake-upx-it
       - name: TestSubscription
-        value: cdb4095c-5c92-410e-90ec-a99dc68d2b51
+        value: c182176a-74db-4859-b187-56ee75fbd375
       - name: TestResourceGroup
         value: ${{ format('iot-cli-monitor-mooncake-{0}', parameters.version) }}
       - name: TestEndpoint

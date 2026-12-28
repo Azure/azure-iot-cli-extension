@@ -19,7 +19,7 @@
     "product": "azure-iot",
     "repository": "Azure/azure-iot-cli-extension",
     "cloud": "AzureChinaCloud",
-    "subscription": "cdb4095c-5c92-410e-90ec-a99dc68d2b51",
+    "subscription": "c182176a-74db-4859-b187-56ee75fbd375",
     "groups": ["iot-cli-monitor-mooncake-ga", "iot-cli-monitor-mooncake-preview"],
     "definitions": [147, 172, 173]
   },

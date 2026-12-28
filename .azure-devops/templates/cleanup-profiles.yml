@@ -17,7 +17,7 @@ parameters:
       - name: iot-fairfax
         connection: sc-iot-cli-fairfax-it
       - name: iot-mooncake
-        connection: sc-iot-cli-mooncake-it
+        connection: sc-iot-cli-mooncake-upx-it
       - name: aio-public
         connection: sc-iot-ops-cli-public-it
       - name: aio-fairfax
