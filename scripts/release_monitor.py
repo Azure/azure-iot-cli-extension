@@ -648,7 +648,7 @@ def configurations(config):
         for branch in config["sourceBranches"].values():
             source_branch(branch)
     expected_clouds = (
-        {"public", "fairfax", "mooncake"} if extension == "azure-iot" and not branch_health else {"public", "fairfax"}
+        {"public", "fairfax", "mooncake"} if extension == "azure-iot" else {"public", "fairfax"}
     )
     if set(config["clouds"]) != expected_clouds:
         raise ValueError("Monitor clouds do not match the product's supported cloud matrix.")
