@@ -28,6 +28,18 @@
         "MonitorArmResource": "https://management.core.usgovcloudapi.net",
         "MonitorServices": "DPS,HubControl,HubData"
       }
+    },
+    "mooncake": {
+      "displayName": "Mooncake",
+      "variables": {
+        "AzureServiceConnection": "sc-iot-cli-mooncake-upx-it",
+        "MonitorSubscription": "c182176a-74db-4859-b187-56ee75fbd375",
+        "MonitorResourceGroup": "iot-cli-monitor-mooncake-{track}",
+        "MonitorRegion": "chinaeast2",
+        "MonitorEndpoint": "https://management.chinacloudapi.cn",
+        "MonitorArmResource": "https://management.core.chinacloudapi.cn",
+        "MonitorServices": "DPS,HubControl,HubData"
+      }
     }
   }
 }

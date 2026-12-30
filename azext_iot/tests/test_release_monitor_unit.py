@@ -195,6 +195,8 @@ def test_public_schedules_and_held_sovereign_wrappers_retain_full_test_defaults(
     held = {
         "branch-health-fairfax": ("184", "0 1 * * *"),
         "branch-health-fairfax-preview": ("185", "0 7 * * *"),
+        "branch-health-mooncake": (None, "30 4 * * *"),
+        "branch-health-mooncake-preview": (None, "30 10 * * *"),
         "release-monitor-fairfax": ("170", "30 13 * * *"),
         "release-monitor-fairfax-preview": ("171", "30 19 * * *"),
         "release-monitor-mooncake": ("172", "30 2 * * *"),
@@ -214,7 +216,9 @@ def test_public_schedules_and_held_sovereign_wrappers_retain_full_test_defaults(
             assert definition in schedule["displayName"]
         else:
             assert pipeline["schedules"] == []
-            assert f'cron "{cron}"' in text and definition in text and "Held pending" in text
+            assert f'cron "{cron}"' in text and "Held pending" in text
+            if definition is not None:
+                assert definition in text
         if name.startswith("branch"):
             assert next(item["value"] for item in pipeline["variables"] if item.get("name") == "TestPythons") == "3.13"
             profile = next(item["parameters"] for item in pipeline["variables"] if "template" in item)
@@ -532,7 +536,11 @@ def test_definition_generation_cannot_enable_runs_or_copy_secrets(monitor, kind)
         "triggers": [{"triggerType": "schedule"}],
     }
     definitions = monitor.definitions(config, baseline, "refs/heads/monitor-test")
-    assert len(definitions) == (4 if kind == "branch" else 6)
+    assert len(definitions) == 6
+    assert {(item["variables"]["MonitorCloud"]["value"], item["variables"]["MonitorTrack"]["value"])
+            for item in definitions} == {
+        (cloud, track) for cloud in ("public", "fairfax", "mooncake") for track in ("ga", "preview")
+    }
     for item in definitions:
         assert item["queueStatus"] == "disabled" and item["triggers"] == []
         assert "Secret" not in item["variables"]
